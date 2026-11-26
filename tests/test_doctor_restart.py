@@ -141,3 +141,26 @@ def test_both_directions_of_drift_are_reported_together(proxy):
     assert "1 declared model(s) not served" in check.message
     assert "1 served but no longer declared" in check.message
     assert check.fix is doctor._fix_proxy_restart
+
+
+def test_a_proxy_that_wants_a_key_is_not_reported_as_drift(proxy, monkeypatch):
+    # The WSL proxy runs with a master key; Windows-side ruti had none, /v1/models
+    # answered 401, and every declared model was reported "not served" with a restart
+    # offered as the fix.
+    proxy["declared"] = ["free", "pareto-code"]
+    proxy["served"] = []
+    monkeypatch.setattr(doctor, "_models_refused_for_auth", lambda *_a, **_k: True)
+    check = doctor._check_proxy_alive()
+    assert check.status == doctor.WARN
+    assert "proxy key" in check.message
+    assert "not served" not in check.message
+    assert check.fix is None
+
+
+def test_an_empty_served_list_without_a_401_is_still_drift(proxy, monkeypatch):
+    proxy["declared"] = ["free"]
+    proxy["served"] = []
+    monkeypatch.setattr(doctor, "_models_refused_for_auth", lambda *_a, **_k: False)
+    check = doctor._check_proxy_alive()
+    assert "1 declared model(s) not served" in check.message
+    assert check.fix is doctor._fix_proxy_restart

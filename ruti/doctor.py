@@ -22,9 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Callable
 
+import httpx
+
 from . import jev, litellm_cfg, lmstudio, model_review, planner, tls
 from .config import (
-    CA_BUNDLE, LITELLM_ENV, LITELLM_GENERATED, LITELLM_START_SCRIPT, REPO_ROOT,
+    CA_BUNDLE, LITELLM_ENV, LITELLM_GENERATED, LITELLM_START_SCRIPT, PROXY_BASE, REPO_ROOT,
     SCHEDULED_TASK, load_dotenv,
 )
 
@@ -681,6 +683,22 @@ def _check_proxy_bind() -> Check:
 def _check_proxy_alive() -> Check:
     if litellm_cfg.liveliness():
         served = litellm_cfg.served_models()
+        if not served and _models_refused_for_auth():
+            # An empty list here is not drift. A proxy started with a master key (the
+            # WSL one reached through wslrelay, found live 2026-11-27) answers 401 to a
+            # caller without its key, and served_models() reads that as "nothing
+            # served" -- every declared model then looked missing, and the suggested
+            # restart could never help.
+            return Check(
+                "proxy", WARN,
+                "alive, but refuses this side's requests: it wants a proxy key",
+                detail=(
+                    "GET /v1/models answered 401, so the served list could not be read "
+                    "and delegations from here are refused too; put the proxy's key in "
+                    "RUTI_PROXY_API_KEY or the proxy-api-key file in ruti's state "
+                    "directory. A restart does not change this"
+                ),
+            )
         # Liveness alone is not health. A proxy that started before the last
         # `provider add` / `openrouter setup` keeps answering happily while missing
         # every model registered since, and `route` then rules those out as
@@ -725,6 +743,14 @@ def _check_proxy_alive() -> Check:
         ),
         fix=_fix_proxy_restart, fix_label="restart the proxy",
     )
+
+
+def _models_refused_for_auth(timeout: float = 5.0) -> bool:
+    """Did the proxy refuse /v1/models for want of a key (401/403)?"""
+    try:
+        return httpx.get(f"{PROXY_BASE}/v1/models", timeout=timeout).status_code in (401, 403)
+    except httpx.HTTPError:
+        return False
 
 
 def _check_proxy_task() -> Check:
