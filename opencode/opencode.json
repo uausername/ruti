@@ -12,8 +12,8 @@
         "deepseek-v4.1-flash": {
           "name": "Deepseek V4.1 Flash"
         },
-        "dots-3-note-preview": {
-          "name": "Dots 3 Note Preview"
+        "deepseek-v4.1-flash-1017": {
+          "name": "Deepseek V4.1 Flash 1017"
         },
         "flint-v1.0": {
           "name": "Flint V1.0"
@@ -36,11 +36,8 @@
         "gpt-6-luna": {
           "name": "Gpt 6 Luna"
         },
-        "laguna-s-2.1": {
-          "name": "Laguna S 2.1"
-        },
-        "laguna-xs-2.1": {
-          "name": "Laguna Xs 2.1"
+        "hy4-flash": {
+          "name": "Hy4 Flash"
         },
         "local-llama-31-8b": {
           "name": "Llama 31 8B (local)"
@@ -62,9 +59,6 @@
         },
         "nemotron-3.5-super-vl": {
           "name": "Nemotron 3.5 Super Vl"
-        },
-        "north-mini-code": {
-          "name": "North Mini Code"
         },
         "switchyard-code": {
           "name": "Switchyard Code"
