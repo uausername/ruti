@@ -28,3 +28,16 @@ docs/*.pdf
 
 # Editor typings config Claude Code writes next to a mod; its types/ folder ignores itself
 mods/*/tsconfig.json
+
+# Live operating instructions for the agent setup that runs a private project:
+# the administrator's launch script and Codex briefs read these by exact path, and
+# they name that project's paths and branches. Kept on disk, never published.
+output/
+docs/openharness-pilot/CLAUDE_ADMINISTRATOR_PROMPT.md
+docs/openharness-pilot/CODEX_MODEL_EFFORT_POLICY.md
+docs/openharness-pilot/CODEX_WORKER_BRIEF_TEMPLATE.md
+docs/openharness-pilot/HARNESS_INSPECTION_HANDOFF.md
+docs/openharness-pilot/MASTER_CLAUDE_HARNESS_RUTI_RUNBOOK.md
+docs/openharness-pilot/MASTER_CLAUDE_START_PROMPT.md
+docs/openharness-pilot/STAGE_C_ACCEPTANCE.md
+docs/openharness-pilot/STAGE_C_CLAUDE_MANAGER_REPORT.md

@@ -24,7 +24,8 @@ The allowlist is tied to the pane's own worker (`codex-dco` → `/tmp/codex-dco-
 databases `codex_dco*`, `codex-runs/dco/`) and follows the project's CI flags:
 `deno test --allow-read|--allow-env|--no-check` only, SQL only from `supabase/` files,
 read-only `SELECT` only against the worker's own database. Briefs for Codex must use
-the same commands (see `docs/openharness-pilot/CODEX_WORKER_BRIEF_TEMPLATE.md`),
+the same commands (the brief template is kept locally with the operator's files,
+not in this repository),
 otherwise each such command waits for a person.
 
 Check one command without a terminal:
