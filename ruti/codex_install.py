@@ -19,8 +19,8 @@ def _command(interpreter: str, platform: str) -> str:
     if not interpreter or any(c in interpreter for c in "\r\n\0"):
         raise ValueError("Interpreter must be an absolute, single-line path")
     if platform == "win32":
-        # cmd expands percent variables even inside quotes. Reject shell syntax
-        # rather than attempting to escape a path through several parsing layers.
+        # Windows hooks run in PowerShell. A quoted path needs its call operator;
+        # single quotes also keep dollar expressions in paths literal.
         if any(c in interpreter for c in '\"% !&|<>^`\t'.replace(' ', '')):
             raise ValueError("Unsafe Windows interpreter path")
         path = interpreter.replace("\\", "/")
@@ -28,7 +28,7 @@ def _command(interpreter: str, platform: str) -> str:
             raise ValueError("Interpreter must be absolute")
         if path.startswith("//") or any(part in (".", "..") for part in path.split("/")):
             raise ValueError("Unsafe Windows interpreter path")
-        return f'"{path}"{_ARGS}'
+        return "& '" + path.replace("'", "''") + "'" + _ARGS
     if not posixpath.isabs(interpreter):
         raise ValueError("Interpreter must be absolute")
     return shlex.quote(interpreter) + _ARGS
@@ -49,9 +49,17 @@ def _managed(handler: dict, event: str) -> bool:
             return True
     except ValueError:
         pass
+    powershell = re.fullmatch(r"& '((?:[^']|'')*)'", executable)
+    if powershell:
+        try:
+            return _command(powershell[1].replace("''", "'"), "win32") == command
+        except ValueError:
+            pass
     if re.fullmatch(r'"[^"\r\n]+"', executable):
         try:
-            return _command(executable[1:-1], "win32") == command
+            path = executable[1:-1]
+            _command(path, "win32")  # Validate legacy cmd-style paths before upgrade.
+            return f'"{path.replace(chr(92), chr(47))}"{_ARGS}' == command
         except ValueError:
             pass
     return False

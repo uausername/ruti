@@ -100,14 +100,14 @@ def test_windows_spaces_upgrade_and_idempotence(tmp_path):
     interpreter = str(tmp_path / 'Python Dir' / 'python.exe')
     changes, result = rendered(path, interpreter, platform='win32')
     assert result['hooks']['Stop'][0]['hooks'][0]['command'] == (
-        f'"{interpreter.replace(chr(92), chr(47))}" -I -X utf8 -m ruti.hooks.codex')
+        f"& '{interpreter.replace(chr(92), chr(47))}' -I -X utf8 -m ruti.hooks.codex")
     path.write_text(changes[0][3])
     assert plan(path, interpreter=interpreter, platform='win32') == []
     changes, result = rendered(path, r'C:\Program Files\Python\python.exe', platform='win32')
     for groups in result['hooks'].values():
         assert len(groups) == 1
         assert groups[0]['hooks'][0]['command'] == (
-            '"C:/Program Files/Python/python.exe" -I -X utf8 -m ruti.hooks.codex')
+            "& 'C:/Program Files/Python/python.exe' -I -X utf8 -m ruti.hooks.codex")
     path.write_text(changes[0][3])
     assert plan(path, interpreter=r'C:\Program Files\Python\python.exe', platform='win32') == []
 
@@ -139,5 +139,42 @@ def test_defaults_and_codex_home(tmp_path, monkeypatch):
     monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'codex'))
     changes = plan()
     assert changes[0][1] == tmp_path / 'codex' / 'hooks.json'
-    assert shlex.split(json.loads(changes[0][3])['hooks']['Stop'][0]['hooks'][0]['command'])[0] == sys.executable.replace('\\', '/')
+    tokens = shlex.split(json.loads(changes[0][3])['hooks']['Stop'][0]['hooks'][0]['command'])
+    assert tokens[1 if sys.platform == 'win32' else 0] == sys.executable.replace('\\', '/')
     assert not (tmp_path / 'codex').exists()
+
+
+def test_legacy_windows_hooks_upgrade_without_duplicate(tmp_path):
+    path = tmp_path / 'hooks.json'
+    old = {'type': 'command', 'command': '"C:/Program Files/Python/python.exe" -I -X utf8 -m ruti.hooks.codex',
+           'statusMessage': 'Ruti Codex: Stop'}
+    path.write_text(json.dumps({'hooks': {'Stop': [{'hooks': [old]}]}}))
+    _, result = rendered(path, r'C:\Program Files\Python\python.exe', platform='win32')
+    handlers = [h for group in result['hooks']['Stop'] for h in group['hooks']]
+    assert len(handlers) == 1
+    assert handlers[0]['command'].startswith("& 'C:/Program Files/")
+
+
+def test_windows_apostrophe_and_dollar_are_literal(tmp_path):
+    interpreter = "C:/O'Neil/$HOME/python.exe"
+    _, result = rendered(tmp_path/'hooks.json', interpreter, platform='win32')
+    assert result['hooks']['Stop'][0]['hooks'][0]['command'] == (
+        "& 'C:/O''Neil/$HOME/python.exe' -I -X utf8 -m ruti.hooks.codex")
+
+
+def test_generated_windows_hook_runs_in_powershell(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    if sys.platform != 'win32':
+        pytest.skip('PowerShell hook execution is a Windows integration check')
+    from ruti.codex_install import _command
+    shell = Path(os.environ['LOCALAPPDATA'])/'Microsoft/WindowsApps/pwsh.exe'
+    if not shell.is_file():
+        pytest.skip('PowerShell 7 not installed')
+    env = dict(os.environ, RUTI_HOME=str(tmp_path/'hook-state'))
+    result = subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-Command',
+                             _command(sys.executable, 'win32')], input='{}', capture_output=True,
+                            text=True, timeout=20, env=env)
+    assert result.returncode == 0, result.stderr
