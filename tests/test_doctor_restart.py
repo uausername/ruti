@@ -32,6 +32,8 @@ def fake(monkeypatch):
     monkeypatch.setattr(doctor, "_fix_proxy_start", start)
     monkeypatch.setattr(doctor, "_is_elevated", lambda: False)
     monkeypatch.setattr(doctor, "PORT_RELEASE_SECONDS", 0)
+    # These exercise the Windows taskkill path; on Linux it would take the systemd one.
+    monkeypatch.setattr(doctor, "_on_windows", lambda: True)
     return state
 
 

@@ -294,6 +294,11 @@ PORT_RELEASE_SECONDS = 5.0
 PROXY_START_SECONDS = 90.0
 
 
+def _on_windows() -> bool:
+    """A seam for tests: patching os.name itself breaks pathlib on Linux."""
+    return os.name == "nt"
+
+
 def _fix_proxy_restart() -> str:
     """Replace a proxy that is alive but serving the config it started with.
 
@@ -315,7 +320,7 @@ def _fix_proxy_restart() -> str:
     """
     from . import proc
 
-    if os.name != "nt":
+    if not _on_windows():
         # WSL: the proxy is the systemd user unit, there is no scheduled task (found
         # 2026-11-24: `provider remove` could not restart it from the Administrator).
         return _fix_proxy_restart_systemd()
