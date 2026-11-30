@@ -213,3 +213,22 @@ def load_dotenv(path: Path = LITELLM_ENV) -> dict[str, str]:
         key, value = stripped.split("=", 1)
         values[key.strip()] = value.strip()
     return values
+
+
+def proxy_api_key() -> str | None:
+    """Optional loopback proxy credential, separate from upstream provider keys."""
+    value = os.environ.get("RUTI_PROXY_API_KEY")
+    if value is None:
+        try:
+            value = (STATE_ROOT / "proxy-api-key").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+    value = value.strip()
+    if "\n" in value or "\r" in value:
+        raise ValueError("proxy credential must be one line")
+    return value or None
+
+
+def proxy_headers() -> dict[str, str]:
+    key = proxy_api_key()
+    return {"Authorization": f"Bearer {key}"} if key else {}

@@ -32,7 +32,7 @@ from typing import Any
 
 from . import delegate_config, proc, runs, sessions, worktrees
 from . import usage as usage_mod
-from .config import LOG_DIR, PROXY_BASE, STATE_ROOT, ensure_dirs, read_json, write_json
+from .config import LOG_DIR, PROXY_BASE, STATE_ROOT, ensure_dirs, read_json, write_json, proxy_headers
 
 DEFAULT_TIMEOUT = 900.0
 
@@ -162,7 +162,7 @@ def probe(model: str, timeout: float = 30.0) -> Probe:
     }).encode("utf-8")
     request = urllib.request.Request(
         f"{PROXY_BASE}/v1/chat/completions", data=body,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **proxy_headers()},
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:

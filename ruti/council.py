@@ -36,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from . import jev
-from .config import PROXY_BASE
+from .config import PROXY_BASE, proxy_headers
 
 DEFAULT_TIMEOUT = 120.0
 # Reasoning models spend their thinking out of the same budget: at 1024, four of thirteen
@@ -104,7 +104,7 @@ def ask(model: str, question: str, *, timeout: float = DEFAULT_TIMEOUT,
     }).encode("utf-8")
     request = urllib.request.Request(
         f"{PROXY_BASE}/v1/chat/completions", data=body,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **proxy_headers()},
     )
     started = time.monotonic()
     try:
