@@ -320,6 +320,14 @@ def _fix_proxy_restart() -> str:
         # 2026-11-24: `provider remove` could not restart it from the Administrator).
         return _fix_proxy_restart_systemd()
 
+    from . import wsl_proxy
+    remote = wsl_proxy.detect(use_cache=False)
+    if remote is not None:
+        # Windows with the proxy inside WSL: :4000 belongs to wslrelay, there is no
+        # Windows process to end, and starting the scheduled task would only collide
+        # with it (found 2026-11-28: `provider remove` could not free the port).
+        return _fix_proxy_restart_systemd(prefix=remote.command())
+
     # End the task's own instance first. The listener is a grandchild of it, and
     # killing only that leaves the launcher alive for a moment -- long enough for the
     # scheduler to count the task as running and silently ignore the /Run below.
@@ -378,17 +386,17 @@ def _fix_proxy_restart() -> str:
 WSL_PROXY_UNIT = "ruti-wsl-proxy.service"
 
 
-def _fix_proxy_restart_systemd(run=subprocess.run) -> str:
+def _fix_proxy_restart_systemd(run=subprocess.run, prefix: list[str] | None = None) -> str:
     """Restart the WSL proxy through its systemd user unit and wait for liveliness."""
     try:
-        state = run(["systemctl", "--user", "is-enabled", WSL_PROXY_UNIT],
+        state = run([*(prefix or []), "systemctl", "--user", "is-enabled", WSL_PROXY_UNIT],
                     capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"systemctl is not usable here ({exc}); restart the proxy by hand") from exc
     if state.returncode:
         raise RuntimeError(f"no systemd user unit {WSL_PROXY_UNIT} on this machine; "
                            "restart the proxy the way it was started")
-    done = run(["systemctl", "--user", "restart", WSL_PROXY_UNIT], capture_output=True, text=True, timeout=60)
+    done = run([*(prefix or []), "systemctl", "--user", "restart", WSL_PROXY_UNIT], capture_output=True, text=True, timeout=60)
     if done.returncode:
         raise RuntimeError(f"systemctl restart {WSL_PROXY_UNIT} exited {done.returncode}: "
                            f"{(done.stderr or '').strip()[:200]}")

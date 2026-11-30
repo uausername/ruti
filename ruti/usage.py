@@ -26,11 +26,14 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
+from . import wsl_proxy
 from .config import LITELLM_CONFIG, STATE_ROOT, load_dotenv
 
 USAGE_LOG = STATE_ROOT / "usage.jsonl"
+_DEFAULT_USAGE_LOG = USAGE_LOG
 CALLBACK = "ruti_usage.handler"
 UNKNOWN = "unknown"
 
@@ -43,6 +46,20 @@ MAX_LOOKUPS = 10
 SETTLE_SECONDS = 3.0
 
 Lookup = Callable[[str], "dict[str, Any] | None"]
+
+
+def log_path() -> Path:
+    """Where the proxy writes its usage lines.
+
+    Normally STATE_ROOT/usage.jsonl. On Windows with the proxy running inside WSL the
+    live log is the one in the distro; the local file stopped growing when the proxy
+    moved, so every Windows run read as model "unknown" (found 2026-11-30).
+    A USAGE_LOG replaced at runtime (tests) always wins.
+    """
+    if USAGE_LOG != _DEFAULT_USAGE_LOG:
+        return USAGE_LOG
+    remote = wsl_proxy.detect()
+    return remote.usage_log if remote is not None else USAGE_LOG
 
 
 @dataclass
@@ -107,9 +124,10 @@ def recording_wired() -> bool:
 
 def read_log() -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
-    for path in (USAGE_LOG.with_suffix(".jsonl.1"), USAGE_LOG):
+    path = log_path()
+    for candidate in (path.with_suffix(".jsonl.1"), path):
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = candidate.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         for line in text.splitlines():
@@ -125,9 +143,10 @@ def read_log() -> list[dict[str, Any]]:
 def _settle(timeout: float) -> None:
     """Wait until the proxy has stopped appending, or `timeout` passes."""
     deadline = time.monotonic() + timeout
+    path = log_path()
     while time.monotonic() < deadline:
         try:
-            age = time.time() - USAGE_LOG.stat().st_mtime
+            age = time.time() - path.stat().st_mtime
         except OSError:
             return
         if age >= 0.75:
