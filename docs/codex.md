@@ -91,7 +91,7 @@ and an expiring token lease prevent duplicate workers and recover after crashes.
 An observed empty model list shows `local:none`; a failed model probe shows
 `local:unknown`. The renderer itself only reads cached data. Enabled Claude-hook modes are marked
 with `*`, meaning their automatic behavior is unsupported on Codex; see
-[implementation notes](openharness-pilot/CODEX_STATUSLINE_NOTES.md).
+[implementation notes](codex-statusline-notes.md).
 It makes no model requests. It runs the installed Python interpreter from
 an absolute path stored in Ruti's user state, with a four-second timeout, bounded
 stdout and control-character filtering. Python runs in isolated mode from its own
