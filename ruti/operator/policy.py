@@ -7,6 +7,14 @@ optionally followed by `;`. Anything else -- including `&&`, `||`, pipes other t
 `2>&1 | tee <own log>`, command substitution, `..` and any block not listed -- is
 refused and left for a person.
 
+A newline on the screen is either the TUI's wrap or a real newline, and a real one
+ends a command in the shell. The pane cannot tell them apart -- an agent can pad a
+line to exactly the pane width -- so a multi-line command is allowed only when every
+run of consecutive lines is allowed on its own: the whole block joined, each line
+alone, and everything in between. Before 2026-12-03 only the joined reading was
+judged, so `cat /tmp/codex-x-a` + newline + `rm -rf ~` read as one long own path and
+passed. A long command that really is wrapped now goes to a person; that is the cost.
+
 Every path, log name and database a block may name is tied to the pane's own
 worktree (`codex-dco` -> logs `/tmp/codex-dco-*`, databases `codex_dco*`), so one
 worker can never be approved to touch another worker's evidence or database.
@@ -158,6 +166,9 @@ def _normalise(stripped: str) -> str:
     return c
 
 
+MAX_LINES = 40
+
+
 def decide(command: str, worktree: str, layout: Layout | None = None) -> Decision:
     """Whether `command`, shown in the pane of `worktree`, may be approved once."""
     layout = layout or Layout()
@@ -165,6 +176,22 @@ def decide(command: str, worktree: str, layout: Layout | None = None) -> Decisio
         return Decision(False, f"not a Codex worker worktree: {worktree!r}")
     if not command or not command.strip():
         return Decision(False, "empty command")
+    lines = [line for line in command.split("\n") if line.strip()]
+    if len(lines) > MAX_LINES:
+        return Decision(False, f"more than {MAX_LINES} lines")
+    # every reading of the newlines (wrap or real) is some split into runs of lines
+    for size in range(1, len(lines)):
+        for start in range(len(lines) - size + 1):
+            part = "\n".join(lines[start:start + size])
+            d = _decide_one(part, worktree, layout)
+            if not d.allowed:
+                return Decision(False, f"if the newline is real, {part.strip()[:80]!r} runs on its own "
+                                       f"and is refused ({d.reason})")
+    return _decide_one(command, worktree, layout)
+
+
+def _decide_one(command: str, worktree: str, layout: Layout) -> Decision:
+    """`decide` for one reading: every newline in `command` taken as the pane's wrap."""
     for token, why in _RAW_FORBIDDEN:
         if token in command:
             return Decision(False, why)

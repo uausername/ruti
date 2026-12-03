@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from ruti.operator import policy
 from ruti.operator.policy import decide
 
 WT = "/mnt/c/mycode/haccp/.ruti/harness-local-20261109/worktrees/"
@@ -63,10 +64,23 @@ ALLOWED = [
 ]
 
 
+def assert_allowed(command: str, worktree: str) -> None:
+    """Allowed -- or, when the pane wrapped it, refused only for the wrap (since 2026-12-03).
+
+    A wrapped line reads the same as a real newline, so such a command now goes to a
+    person; the allowlist itself is still checked on the joined reading.
+    """
+    d = decide(command, worktree)
+    if d.allowed:
+        return
+    assert "if the newline is real" in d.reason, (d.reason, command)
+    joined = policy._decide_one(command, worktree, policy.Layout())
+    assert joined.allowed, (joined.reason, command)
+
+
 @pytest.mark.parametrize("worktree,command", ALLOWED)
 def test_real_commands_are_allowed(worktree, command):
-    d = decide(command, worktree)
-    assert d.allowed, (d.reason, command)
+    assert_allowed(command, worktree)
 
 
 DENIED = [
@@ -171,8 +185,7 @@ _FL = "/home/dima/actions-runner/_work/_tool/flutter/stable-3.41.9-x64/flutter/b
     ("codex-rp4", f"python3 scripts/agent-pilot/run_checks.py --root {_WT}/codex-rp4 test test/widget/foo_test.dart"),
 ])
 def test_seen_2026_11_16_now_allowed(wt, cmd):
-    d = decide(cmd, wt)
-    assert d.allowed, d.reason
+    assert_allowed(cmd, wt)
 
 
 @pytest.mark.parametrize("wt,cmd", [
@@ -233,8 +246,7 @@ GH_NO = [
 
 @pytest.mark.parametrize("cmd", GH_OK)
 def test_gh_api_comment_reads_allowed(cmd):
-    d = decide(cmd, "codex-jcr2")
-    assert d.allowed, d.reason
+    assert_allowed(cmd, "codex-jcr2")
 
 
 @pytest.mark.parametrize("cmd", GH_NO)
@@ -273,8 +285,7 @@ DOCKER_NO = [
 
 @pytest.mark.parametrize("cmd", DOCKER_OK)
 def test_own_sandboxed_containers_allowed(cmd):
-    d = decide(cmd, "codex-jcr")
-    assert d.allowed, d.reason
+    assert_allowed(cmd, "codex-jcr")
 
 
 @pytest.mark.parametrize("cmd", DOCKER_NO)
@@ -284,3 +295,36 @@ def test_other_containers_and_scripts_refused(cmd):
 
 def test_tmp_script_reason_names_the_file():
     assert "read /tmp/lop-verify.Jg/validate.sh" in decide("bash /tmp/lop-verify.Jg/validate.sh origin-main", "codex-lop").reason
+
+
+# 2026-12-03: a real newline ends a command, but the joined reading glued the next
+# command onto an allowed one (an own /tmp path, or arguments the families ignore).
+NL = chr(10)
+BYPASSES = [
+    ("codex-dco", "cat /tmp/codex-dco-a" + NL + "rm -rf /home/dima"),
+    ("codex-dco", "cat /tmp/codex-dco-a" + NL + "/tmp/codex-dco-x/evil"),
+    ("codex-dco", "docker exec codex-dco-db psql" + NL + "rm -rf /home/dima"),
+    ("codex-dco", "docker run --rm --network none postgres:16 true" + NL + "rm -rf /home/dima"),
+    ("codex-dco", "gh api repos/uausername/haccp/pulls/1/comments --jq" + NL + "/tmp/codex-dco-x/evil"),
+    # padded to look like the pane's wrap: the width proves nothing
+    ("codex-dco", "cat /tmp/codex-dco-" + "a" * 200 + NL + "rm -rf /home/dima"),
+    # the dangerous line in the middle of otherwise allowed ones
+    ("codex-dco", NL.join(["git status --short", "cat /tmp/codex-dco-a", "rm -rf /home/dima",
+                           "git status --short"])),
+]
+
+
+@pytest.mark.parametrize("wt,cmd", BYPASSES)
+def test_a_newline_cannot_glue_a_command_onto_an_allowed_one(wt, cmd):
+    d = decide(cmd, wt)
+    assert not d.allowed, cmd
+    assert "newline is real" in d.reason, d.reason
+
+
+def test_separate_allowed_commands_on_lines_stay_allowed():
+    cmd = NL.join(["git --no-optional-locks rev-parse HEAD", "  git --no-optional-locks status --short --branch"])
+    assert decide(cmd, "codex-dco").allowed
+
+
+def test_too_many_lines_are_refused():
+    assert not decide(NL.join(["git status --short"] * (policy.MAX_LINES + 1)), "codex-dco").allowed
