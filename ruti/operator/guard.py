@@ -125,13 +125,27 @@ def _write(path: Path, data: bytes) -> None:
         os.chmod(path, 0o444)
 
 
-def source(repo: str, ref: str, git: GitRunner = _git) -> tuple[str, dict[str, bytes]]:
+PUBLISHED = "origin/main"
+
+
+def source(repo: str, ref: str, git: GitRunner = _git,
+           published: str | None = PUBLISHED) -> tuple[str, dict[str, bytes]]:
+    """The guard files at ``ref``. The guard runs outside every sandbox, and agents commit
+    in worktrees that share this repository's refs, so a commit that is not yet in
+    ``published`` (merged on GitHub) is refused: a local ``main`` an agent moved would
+    otherwise become the hook (2026-12-03)."""
     commit = git(["git", "-C", repo, "rev-parse", "--verify", ref + "^{commit}"]).decode().strip()
+    if published:
+        try:
+            git(["git", "-C", repo, "merge-base", "--is-ancestor", commit, published])
+        except subprocess.CalledProcessError as exc:
+            raise ValueError(f"{ref} ({commit[:12]}) is not in {published}; "
+                             f"only merged guard code is copied") from exc
     files = {name: git(["git", "-C", repo, "show", f"{commit}:{SOURCE_DIR}{name}"]) for name in GUARD_FILES}
     return commit, files
 
 
-def sync(repo: str, ref: str = "main", *, target: Path | None = None, git: GitRunner = _git) -> dict:
+def sync(repo: str, ref: str = PUBLISHED, *, target: Path | None = None, git: GitRunner = _git) -> dict:
     """Copy the guard from ``repo@ref`` into the trusted folder; return the manifest."""
     target = target or guard_dir()
     target.mkdir(parents=True, exist_ok=True)
@@ -204,7 +218,7 @@ def status(repo: str | None = None, ref: str | None = None, *, target: Path | No
     out["intact"] = intact
     repo, ref = repo or manifest.get("repo"), ref or manifest.get("ref")
     try:
-        _, files = source(repo, ref, git)
+        _, files = source(repo, ref, git, published=None)  # a read: compare, copy nothing
         out["current"] = {n: _sha(d) for n, d in files.items()} == manifest.get("files")
     except (subprocess.SubprocessError, OSError, TypeError):
         out["current"] = None

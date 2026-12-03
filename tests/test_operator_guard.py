@@ -40,6 +40,7 @@ def repo(tmp_path):
     git("init", "-q", "-b", "main", cwd=r)
     git("-c", "user.email=t@t", "-c", "user.name=t", "add", ".", cwd=r)
     git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "guard", cwd=r)
+    git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=r)
     return r
 
 
@@ -144,3 +145,13 @@ def test_status_reports_stale_tampered_and_missing_hook(repo, tmp_path):
     (target / "shim.py").chmod(0o644)
     (target / "shim.py").write_text("# tampered")
     assert guard.status(target=target, hooks=hooks)["intact"] is False
+
+
+def test_sync_refuses_a_commit_not_yet_on_origin_main(repo, tmp_path):
+    # an agent's worktree shares refs: a moved local main must not become the hook
+    (repo / "scripts/agent-pilot/protect_rules.py").write_bytes(b"def judge(r, t):\n    return None\n")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "agent", cwd=repo)
+    target = tmp_path / "trusted"
+    with pytest.raises(ValueError, match="not in origin/main"):
+        guard.sync(str(repo), "main", target=target)
+    assert not (target / "protect_rules.py").exists()

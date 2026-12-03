@@ -704,7 +704,7 @@ def operator_guard() -> None:
 
 @operator_guard.command("sync")
 @click.option("--repo", default="/mnt/c/mycode/haccp", show_default=True)
-@click.option("--ref", default="main", show_default=True)
+@click.option("--ref", default="origin/main", show_default=True)
 def operator_guard_sync(repo: str, ref: str) -> None:
     """Copy codex_guard.py + protect_rules.py from REPO@REF (committed bytes) into the trusted folder."""
     from .operator import guard
