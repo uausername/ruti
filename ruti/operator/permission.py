@@ -10,7 +10,8 @@ real, nothing is cut, and no key is pressed. The rules are the approver's own:
 * `policy.decide` allows the exact command.
 
 Then the answer is "allow" for this one request. Anything else gets no answer, so
-Codex shows its usual prompt and the screen approver files it in `needs_admin`.
+Codex shows its usual prompt and the screen approver files it in `needs_admin`; the
+hook itself only notes `hook_declined` in `approver.jsonl`.
 Every failure answers nothing.
 """
 
@@ -26,6 +27,10 @@ from . import policy
 from .approver import Approver
 
 EVENT = "PermissionRequest"
+# Not "needs_admin": a request the hook does not allow still shows Codex's prompt, and the
+# screen approver queues that prompt itself -- the hook queuing it too doubled every entry
+# (live test 2026-12-03). The hook's line in approver.jsonl keeps the exact command.
+DECLINED = "hook_declined"
 SHELL_TOOLS = ("exec_command", "shell", "shell_command", "local_shell", "Bash", "unified_exec")
 MAX_INPUT = 1024 * 1024
 
@@ -62,21 +67,21 @@ def handle(payload, approver: Approver | None = None) -> dict | None:
     where = {"source": "hook", "worktree": worktree, "session": str(payload.get("session_id") or "")[:64]}
     if command is None:
         keys = sorted(tool_input) if isinstance(tool_input, dict) else type(tool_input).__name__
-        approver.log("needs_admin", reason=f"approval request of an unknown shape: {tool_name} {keys}", **where)
+        approver.log(DECLINED, reason=f"approval request of an unknown shape: {tool_name} {keys}", **where)
         return None
     folders = approver.harness_folders()
     if folders is None:
-        approver.log("needs_admin", reason="no live master harness or `harness ps` failed",
+        approver.log(DECLINED, reason="no live master harness or `harness ps` failed",
                      command=command[-400:], **where)
         return None
     root = re.sub(r"/app/?$", "", cwd.rstrip("/"))
     if root not in folders:
-        approver.log("needs_admin", reason="session folder is not a Codex harness in `harness ps`",
+        approver.log(DECLINED, reason="session folder is not a Codex harness in `harness ps`",
                      command=command[-400:], **where)
         return None
     decision = policy.decide(command, worktree, approver.layout)
     if not decision.allowed:
-        approver.log("needs_admin", reason=decision.reason, command=command[-400:], **where)
+        approver.log(DECLINED, reason=decision.reason, command=command[-400:], **where)
         return None
     approver.log("approved", command=command[-400:], **where)
     return allow()

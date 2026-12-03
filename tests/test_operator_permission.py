@@ -61,9 +61,12 @@ def test_allowlisted_exact_commands_are_allowed(tmp_path, command):
     "git push origin main",
     "rm -rf /",
 ])
-def test_anything_else_gets_no_answer_and_goes_to_admin(tmp_path, command):
+def test_anything_else_gets_no_answer_and_is_left_to_the_prompt(tmp_path, command):
     assert permission.handle(request(command), make(tmp_path)) is None
-    assert events(tmp_path, "needs_admin.jsonl")[-1]["command"] == command
+    assert events(tmp_path)[-1]["event"] == "hook_declined"
+    assert events(tmp_path)[-1]["command"] == command
+    # the prompt Codex then shows is queued by the screen approver, not a second time here
+    assert events(tmp_path, "needs_admin.jsonl") == []
 
 
 def test_argv_form_is_read_as_shell_text(tmp_path):
@@ -90,10 +93,10 @@ def test_other_folders_and_events_are_ignored_silently(tmp_path):
     assert events(tmp_path) == []
 
 
-def test_unknown_request_shape_goes_to_admin(tmp_path):
+def test_unknown_request_shape_is_noted(tmp_path):
     req = {**request("x"), "tool_name": "apply_patch", "tool_input": {"patch": "..."}}
     assert permission.handle(req, make(tmp_path)) is None
-    assert "unknown shape" in events(tmp_path, "needs_admin.jsonl")[-1]["reason"]
+    assert "unknown shape" in events(tmp_path)[-1]["reason"]
 
 
 def test_install_hook_adds_once_and_keeps_others(tmp_path):
