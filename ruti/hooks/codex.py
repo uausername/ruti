@@ -136,6 +136,10 @@ def _recovery_command(command, sid):
     if not raw:
         return command
     values = {raw, '$CODEX_THREAD_ID', '${CODEX_THREAD_ID}'}
+    if '\n' in command or '\r' in command:
+        # shlex reads a newline as a space, so `... ruti status` + newline + `rm -rf x`
+        # came back as one ruti command and passed the pause (found 2026-12-03)
+        return command
     try:
         tokens = shlex.split(command)
         if tokens and tokens[0] == 'env':

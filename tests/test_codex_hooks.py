@@ -86,6 +86,9 @@ def test_native_cmd_recovery_survives_both_gates(capture, monkeypatch, tool):
     ('env RUTI_HOST=codex RUTI_SESSION_ID=abc ruti status; git status', False),
     ("$env:RUTI_HOST='codex'; $env:RUTI_SESSION_ID='abc'; ruti status; git status", False),
     ('RUTI_HOST=codex RUTI_SESSION_ID=$(other) ruti mode wait off', False),
+    ('RUTI_HOST=codex RUTI_SESSION_ID=abc ruti status\nrm -rf x', False),
+    ('env RUTI_HOST=codex RUTI_SESSION_ID=abc ruti status\r\ngit push', False),
+    ("$env:RUTI_HOST='codex'; $env:RUTI_SESSION_ID='abc'; ruti status\nrm -rf x", False),
 ])
 def test_session_bound_recovery_prefixes_do_not_widen_gate(command, allowed):
     from ruti import wait
