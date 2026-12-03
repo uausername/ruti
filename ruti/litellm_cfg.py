@@ -27,6 +27,7 @@ import yaml
 
 from .config import (
     LITELLM_CONFIG, LITELLM_GENERATED, LITELLM_PROVIDERS, LMSTUDIO_BASE, PROXY_BASE,
+    proxy_headers,
 )
 
 GENERATED_HEADER = """\
@@ -198,7 +199,9 @@ def routable_aliases() -> list[str]:
 def liveliness(timeout: float = 5.0) -> bool:
     """Is the proxy up? Never call bare /health -- it dials backends and can hang."""
     try:
-        return httpx.get(f"{PROXY_BASE}/health/liveliness", timeout=timeout).status_code == 200
+        headers = proxy_headers()
+        return httpx.get(f"{PROXY_BASE}/health/liveliness", timeout=timeout,
+                         **({"headers": headers} if headers else {})).status_code == 200
     except httpx.HTTPError:
         return False
 
@@ -206,7 +209,9 @@ def liveliness(timeout: float = 5.0) -> bool:
 def served_models(timeout: float = 5.0) -> list[str]:
     """Model names the proxy is currently serving."""
     try:
-        response = httpx.get(f"{PROXY_BASE}/v1/models", timeout=timeout)
+        headers = proxy_headers()
+        response = httpx.get(f"{PROXY_BASE}/v1/models", timeout=timeout,
+                             **({"headers": headers} if headers else {}))
         response.raise_for_status()
         return [entry["id"] for entry in response.json().get("data", [])]
     except (httpx.HTTPError, KeyError, ValueError):
@@ -229,6 +234,7 @@ def warm_up(model_name: str, timeout: float = 60.0) -> bool:
                 "max_tokens": 1,
             },
             timeout=timeout,
+            **({"headers": headers} if (headers := proxy_headers()) else {}),
         )
         return response.status_code == 200
     except httpx.HTTPError:

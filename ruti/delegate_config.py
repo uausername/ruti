@@ -7,7 +7,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
-from .config import LMSTUDIO_BASE
+from .config import LMSTUDIO_BASE, proxy_api_key
 
 
 def environment(run_id: str, *, local_alias: str | None = None,
@@ -38,5 +38,9 @@ def environment(run_id: str, *, local_alias: str | None = None,
     else:
         model = None
         provider = config.setdefault("provider", {}).setdefault("ruti-router", {})
-        provider.setdefault("options", {}).setdefault("headers", {})["x-ruti-run-id"] = run_id
+        options = provider.setdefault("options", {})
+        options.setdefault("headers", {})["x-ruti-run-id"] = run_id
+        key = proxy_api_key()
+        if key:
+            options["apiKey"] = key
     return model, {"OPENCODE_CONFIG_CONTENT": json.dumps(config)}

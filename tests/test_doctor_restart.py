@@ -32,6 +32,8 @@ def fake(monkeypatch):
     monkeypatch.setattr(doctor, "_fix_proxy_start", start)
     monkeypatch.setattr(doctor, "_is_elevated", lambda: False)
     monkeypatch.setattr(doctor, "PORT_RELEASE_SECONDS", 0)
+    # These exercise the Windows taskkill path; on Linux it would take the systemd one.
+    monkeypatch.setattr(doctor, "_on_windows", lambda: True)
     return state
 
 
@@ -140,4 +142,27 @@ def test_both_directions_of_drift_are_reported_together(proxy):
     assert "pareto-code" in check.detail and "kimi" in check.detail
     assert "1 declared model(s) not served" in check.message
     assert "1 served but no longer declared" in check.message
+    assert check.fix is doctor._fix_proxy_restart
+
+
+def test_a_proxy_that_wants_a_key_is_not_reported_as_drift(proxy, monkeypatch):
+    # The WSL proxy runs with a master key; Windows-side ruti had none, /v1/models
+    # answered 401, and every declared model was reported "not served" with a restart
+    # offered as the fix.
+    proxy["declared"] = ["free", "pareto-code"]
+    proxy["served"] = []
+    monkeypatch.setattr(doctor, "_models_refused_for_auth", lambda *_a, **_k: True)
+    check = doctor._check_proxy_alive()
+    assert check.status == doctor.WARN
+    assert "proxy key" in check.message
+    assert "not served" not in check.message
+    assert check.fix is None
+
+
+def test_an_empty_served_list_without_a_401_is_still_drift(proxy, monkeypatch):
+    proxy["declared"] = ["free"]
+    proxy["served"] = []
+    monkeypatch.setattr(doctor, "_models_refused_for_auth", lambda *_a, **_k: False)
+    check = doctor._check_proxy_alive()
+    assert "1 declared model(s) not served" in check.message
     assert check.fix is doctor._fix_proxy_restart

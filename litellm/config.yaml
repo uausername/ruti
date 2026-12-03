@@ -32,9 +32,9 @@ model_list:
       api_key: os.environ/RUTI_OPENROUTER_KEY_1
       extra_body:
         models:
-          - poolside/laguna-s-2.1:free
-          - cohere/north-mini-code:free
-          - poolside/laguna-xs-2.1:free
+          - recursive/flint-v1.0:free
+          - google/gemma-4-31b-it:free
+          - nvidia/nemotron-3.5-super-vl:free
         plugins:
           - id: switchyard-router
             algorithm: auto
@@ -46,7 +46,7 @@ model_list:
       extra_body:
         models:
           - nvidia/nemotron-3-ultra-550b-a55b:free
-          - nvidia/nemotron-3-super-120b-a12b:free
+          - nvidia/nemotron-3.5-super-vl:free
           - nvidia/nemotron-3.5-lightning:free
         plugins:
           - id: switchyard-router
@@ -58,8 +58,8 @@ model_list:
       api_key: os.environ/RUTI_OPENROUTER_KEY_1
       extra_body:
         models:
-          - poolside/laguna-s-2.1:free
-          - dots-studio/dots-3-note-preview:free
+          - recursive/flint-v1.0:free
+          - baidu/ernie-5.5-flash-preview:free
           - nvidia/nemotron-3.5-lightning:free
         plugins:
           - id: switchyard-router

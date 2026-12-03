@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,9 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Callable
 
+import httpx
+
 from . import jev, litellm_cfg, lmstudio, model_review, planner, tls
 from .config import (
-    CA_BUNDLE, LITELLM_ENV, LITELLM_GENERATED, LITELLM_START_SCRIPT, REPO_ROOT,
+    CA_BUNDLE, LITELLM_ENV, LITELLM_GENERATED, LITELLM_START_SCRIPT, PROXY_BASE, REPO_ROOT,
     SCHEDULED_TASK, load_dotenv,
 )
 
@@ -291,6 +294,11 @@ PORT_RELEASE_SECONDS = 5.0
 PROXY_START_SECONDS = 90.0
 
 
+def _on_windows() -> bool:
+    """A seam for tests: patching os.name itself breaks pathlib on Linux."""
+    return os.name == "nt"
+
+
 def _fix_proxy_restart() -> str:
     """Replace a proxy that is alive but serving the config it started with.
 
@@ -311,6 +319,19 @@ def _fix_proxy_restart() -> str:
     a restart and never got one. `_check_proxy_task` removes the elevation itself.
     """
     from . import proc
+
+    if not _on_windows():
+        # WSL: the proxy is the systemd user unit, there is no scheduled task (found
+        # 2026-11-24: `provider remove` could not restart it from the Administrator).
+        return _fix_proxy_restart_systemd()
+
+    from . import wsl_proxy
+    remote = wsl_proxy.detect(use_cache=False)
+    if remote is not None:
+        # Windows with the proxy inside WSL: :4000 belongs to wslrelay, there is no
+        # Windows process to end, and starting the scheduled task would only collide
+        # with it (found 2026-11-28: `provider remove` could not free the port).
+        return _fix_proxy_restart_systemd(prefix=remote.command())
 
     # End the task's own instance first. The listener is a grandchild of it, and
     # killing only that leaves the launcher alive for a moment -- long enough for the
@@ -365,6 +386,29 @@ def _fix_proxy_restart() -> str:
     started = _fix_proxy_start()
     freed = ", ".join(str(pid) for pid in killed) or "nothing"
     return f"killed {freed}, then {started}"
+
+
+WSL_PROXY_UNIT = "ruti-wsl-proxy.service"
+
+
+def _fix_proxy_restart_systemd(run=subprocess.run, prefix: list[str] | None = None) -> str:
+    """Restart the WSL proxy through its systemd user unit and wait for liveliness."""
+    try:
+        state = run([*(prefix or []), "systemctl", "--user", "is-enabled", WSL_PROXY_UNIT],
+                    capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"systemctl is not usable here ({exc}); restart the proxy by hand") from exc
+    if state.returncode:
+        raise RuntimeError(f"no systemd user unit {WSL_PROXY_UNIT} on this machine; "
+                           "restart the proxy the way it was started")
+    done = run([*(prefix or []), "systemctl", "--user", "restart", WSL_PROXY_UNIT], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise RuntimeError(f"systemctl restart {WSL_PROXY_UNIT} exited {done.returncode}: "
+                           f"{(done.stderr or '').strip()[:200]}")
+    if _wait_for_liveliness(PROXY_START_SECONDS):
+        return f"restarted {WSL_PROXY_UNIT}"
+    raise RuntimeError(f"{WSL_PROXY_UNIT} restarted but the proxy did not answer in "
+                       f"{PROXY_START_SECONDS:.0f} s -- journalctl --user -u {WSL_PROXY_UNIT}")
 
 
 def _wait_for_port_release(budget_s: float, *, interval_s: float = 0.5) -> list[int]:
@@ -591,33 +635,83 @@ def _check_tls() -> Check:
 
 
 def _check_proxy_bind() -> Check:
+    import socket
+
     from . import proc
 
-    try:
-        result = proc.run(["netstat", "-ano"], timeout=15.0)
-    except (proc.ToolNotFound, proc.ToolTimeout):
-        return Check("proxy-bind", WARN, "could not inspect listening sockets")
+    candidates: dict[str, bool] = {}
+    # This host can transiently omit a live endpoint as well as mislabel its state.
+    # Retry the snapshot once; no bind evidence must still produce a warning.
+    for _attempt in range(2):
+        try:
+            result = proc.run(["netstat", "-ano"], timeout=15.0)
+        except (proc.ToolNotFound, proc.ToolTimeout):
+            return Check("proxy-bind", WARN, "could not inspect listening sockets")
 
-    for line in result.stdout.splitlines():
-        if ":4000" in line and "LISTEN" in line.upper():
-            local = line.split()[1] if len(line.split()) > 1 else ""
-            if local.startswith("0.0.0.0") or local.startswith("[::]"):
-                return Check(
-                    "proxy-bind", BAD,
-                    f"the proxy is listening on {local} -- every interface",
-                    detail=(
-                        "/model/info answers without authentication, so anyone who can "
-                        "route to this machine can read the config and spend your API keys. "
-                        "start-litellm.ps1 passes --host 127.0.0.1; this process predates it"
-                    ),
-                )
-            return Check("proxy-bind", OK, f"listening on {local}")
+        for line in result.stdout.splitlines():
+            parts = line.split()
+            if len(parts) < 4 or parts[0].upper() not in ("TCP", "TCP6"):
+                continue
+            local = parts[1]
+            if not local.endswith(":4000"):
+                continue
+            is_listener = parts[3].upper() in ("LISTEN", "LISTENING")
+            # On this Windows host a live listener can be labelled CLOSED/FIN_WAIT_1.
+            # No peer is only a candidate: a bound or closed socket may have none too.
+            if is_listener or parts[2] in ("0.0.0.0:0", "[::]:0", "*:*"):
+                candidates[local] = candidates.get(local, False) or is_listener
+        if candidates:
+            break
+
+    listeners = []
+    for local, is_listener in candidates.items():
+        if not is_listener:
+            host = local.rsplit(":", 1)[0].strip("[]")
+            host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+            try:
+                # Connect only; no HTTP/model request and no proxy restart.
+                with socket.create_connection((host, 4000), timeout=0.5):
+                    pass
+            except OSError:
+                continue
+        listeners.append(local)
+
+    # A loopback entry must not hide a second listener on every interface.
+    for local in listeners:
+        if local in ("0.0.0.0:4000", "[::]:4000"):
+            return Check(
+                "proxy-bind", BAD,
+                f"the proxy is listening on {local} -- every interface",
+                detail=(
+                    "/model/info answers without authentication, so anyone who can "
+                    "route to this machine can read the config and spend your API keys. "
+                    "start-litellm.ps1 passes --host 127.0.0.1; this process predates it"
+                ),
+            )
+    if listeners:
+        return Check("proxy-bind", OK, f"listening on {listeners[0]}")
     return Check("proxy-bind", WARN, "nothing is listening on :4000")
 
 
 def _check_proxy_alive() -> Check:
     if litellm_cfg.liveliness():
         served = litellm_cfg.served_models()
+        if not served and _models_refused_for_auth():
+            # An empty list here is not drift. A proxy started with a master key (the
+            # WSL one reached through wslrelay, found live 2026-11-27) answers 401 to a
+            # caller without its key, and served_models() reads that as "nothing
+            # served" -- every declared model then looked missing, and the suggested
+            # restart could never help.
+            return Check(
+                "proxy", WARN,
+                "alive, but refuses this side's requests: it wants a proxy key",
+                detail=(
+                    "GET /v1/models answered 401, so the served list could not be read "
+                    "and delegations from here are refused too; put the proxy's key in "
+                    "RUTI_PROXY_API_KEY or the proxy-api-key file in ruti's state "
+                    "directory. A restart does not change this"
+                ),
+            )
         # Liveness alone is not health. A proxy that started before the last
         # `provider add` / `openrouter setup` keeps answering happily while missing
         # every model registered since, and `route` then rules those out as
@@ -662,6 +756,14 @@ def _check_proxy_alive() -> Check:
         ),
         fix=_fix_proxy_restart, fix_label="restart the proxy",
     )
+
+
+def _models_refused_for_auth(timeout: float = 5.0) -> bool:
+    """Did the proxy refuse /v1/models for want of a key (401/403)?"""
+    try:
+        return httpx.get(f"{PROXY_BASE}/v1/models", timeout=timeout).status_code in (401, 403)
+    except httpx.HTTPError:
+        return False
 
 
 def _check_proxy_task() -> Check:

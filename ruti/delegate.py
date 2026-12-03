@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -29,7 +32,7 @@ from typing import Any
 
 from . import delegate_config, proc, runs, sessions, worktrees
 from . import usage as usage_mod
-from .config import LOG_DIR, PROXY_BASE, STATE_ROOT, ensure_dirs, read_json, write_json
+from .config import LOG_DIR, PROXY_BASE, STATE_ROOT, ensure_dirs, read_json, write_json, proxy_headers
 
 DEFAULT_TIMEOUT = 900.0
 
@@ -66,6 +69,9 @@ class Outcome:
     exit_code: int | None = None
     duration_s: float = 0.0
     files_changed: list[str] = field(default_factory=list)
+    # False means git could not read the directory, so files_changed/diff_stat are empty
+    # because nothing could be measured, not because nothing changed.
+    changes_measured: bool = True
     diff_stat: str = ""
     log_path: str = ""
     tail: str = ""
@@ -91,7 +97,7 @@ class Outcome:
                 and not self.load_error)
 
     def summary(self) -> dict[str, Any]:
-        return {
+        summary = {
             "ok": self.ok,
             "run_id": self.run_id,
             "timed_out": self.timed_out,
@@ -107,6 +113,7 @@ class Outcome:
             "exit_code": self.exit_code,
             "duration_s": round(self.duration_s, 1),
             "files_changed": self.files_changed,
+            "changes_measured": self.changes_measured,
             "lines_written": self.lines_written,
             **({"broken_files": self.broken_files} if self.broken_files else {}),
             "diff_stat": self.diff_stat,
@@ -122,6 +129,13 @@ class Outcome:
                          f"ruti verdict ok|bad --run {self.run_id}")}
                if self.timed_out else {}),
         }
+        if not self.changes_measured:
+            notice = ("git could not read this directory, so changes were not measured -- "
+                      "files_changed is empty for that reason, not because nothing changed; "
+                      "inspect the directory by hand")
+            previous = summary.get("warning")
+            summary["warning"] = f"{previous}; {notice}" if previous else notice
+        return summary
 
 
 def who_answers(model: str, timeout: float = 30.0) -> str | None:
@@ -148,7 +162,7 @@ def probe(model: str, timeout: float = 30.0) -> Probe:
     }).encode("utf-8")
     request = urllib.request.Request(
         f"{PROXY_BASE}/v1/chat/completions", data=body,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **proxy_headers()},
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -232,15 +246,61 @@ def _opencode_executable() -> str:
     return str(candidate) if candidate.is_file() else shim
 
 
+def _windows_gitdir_env(directory: Path, mnt_root: str = "/mnt") -> dict[str, str] | None:
+    """Env that lets Linux git read a worktree whose `.git` is a Windows path.
+
+    A worktree made on Windows leaves a `.git` file naming the real git dir as
+    `C:/...`, which Linux git cannot resolve ("fatal: not a git repository"), so every
+    measurement silently comes back empty. Mapping the drive onto `<mnt_root>/<drive>`
+    and pointing GIT_DIR at the translated path is enough to read it. Returns None
+    whenever the directory is not one of these, so the caller runs git exactly as
+    before.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    git_file = directory / ".git"
+    if not git_file.is_file():
+        return None
+    try:
+        text = git_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    value = None
+    for line in text.splitlines():
+        if line.startswith("gitdir:"):
+            value = line[len("gitdir:"):].strip()
+            break
+    if not value:
+        return None
+    match = re.match(r"^([A-Za-z]):[\\/](.*)$", value)
+    if not match:
+        return None
+    drive, rest = match.group(1), match.group(2)
+    translated = f"{mnt_root}/{drive.lower()}/{rest.replace(chr(92), '/')}"
+    if not Path(translated).is_dir():
+        return None
+    return {"GIT_DIR": translated, "GIT_WORK_TREE": str(directory)}
+
+
 def _git(args: list[str], cwd: Path) -> str:
     try:
-        result = proc.run(["git", *args], cwd=cwd, timeout=30.0)
+        extra = _windows_gitdir_env(cwd)
+        if extra is not None:
+            result = proc.run(["git", *args], cwd=cwd, timeout=30.0,
+                              env={**os.environ, **extra})
+        else:
+            result = proc.run(["git", *args], cwd=cwd, timeout=30.0)
         # rstrip only -- `git status --porcelain` uses a leading space as a real
         # status column (e.g. " M file.py"), and a plain .strip() eats it, which
         # then shifts every line[3:] slice in files_changed by one character.
         return result.stdout.rstrip() if result.ok else ""
     except (proc.ToolNotFound, proc.ToolTimeout):
         return ""
+
+
+def _git_readable(directory: Path) -> bool:
+    """Whether git can read this directory at all, so an empty result is not a guess."""
+    return _git(["rev-parse", "--is-inside-work-tree"], directory) == "true"
 
 
 def _file_snapshot(directory: Path) -> dict[str, str]:
@@ -378,6 +438,7 @@ def run(
         return outcome
 
     head_before = _git(["rev-parse", "HEAD"], directory)
+    outcome.changes_measured = _git_readable(directory)
     dirty_before = set(_git(["status", "--porcelain"], directory).splitlines())
     snapshot_before = _file_snapshot(directory)
 
@@ -651,6 +712,9 @@ def _record(outcome: Outcome, log_path: Path) -> None:
         },
         duration_s=round(outcome.duration_s, 1),
         files_changed=len(outcome.files_changed),
+        # False when git could not read the directory, so the empty files_changed above
+        # means "nothing could be measured", not "nothing changed".
+        changes_measured=outcome.changes_measured,
         # The names, not just the count: without them the report can say how much a
         # delegate wrote but never which files, and nothing can tell whether a given
         # file came from a delegate or was typed in the session.

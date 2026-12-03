@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from ruti import (config, context_watch, delegate, flow, ledger, manager, modes,
-                  openrouter, rankings, sessions, usage)
+                  openrouter, rankings, sessions, usage, wsl_proxy)
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +20,10 @@ def isolated_state(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(ledger, "LEDGER", tmp_path / "ledger.jsonl")
     monkeypatch.setattr(usage, "USAGE_LOG", tmp_path / "usage.jsonl")
+    # Never ask the real WSL whether it runs the proxy: on a Windows machine where it
+    # does, a test reaching doctor._fix_proxy_restart() would restart the live one.
+    monkeypatch.setenv("RUTI_WSL_PROXY", "off")
+    monkeypatch.setattr(wsl_proxy, "CACHE_FILE", tmp_path / "wsl-proxy.json")
     monkeypatch.setattr(delegate, "RUNNING_FILE", tmp_path / "running.json")
     monkeypatch.setattr(delegate, "LOG_DIR", tmp_path / "logs")
     (tmp_path / "logs").mkdir()
@@ -27,6 +31,9 @@ def isolated_state(tmp_path, monkeypatch):
     # `doctor.cache()`/`cached()` re-import `STATE_ROOT` from `config` inside the
     # function on every call, so patching it here is enough for those two alone.
     monkeypatch.setattr(config, "STATE_ROOT", tmp_path)
+    # ensure_dirs/file_lock retain these independent import-time bindings.
+    monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(config, "LOCK_DIR", tmp_path / "locks")
 
     # `sessions.py` and `modes.py` are the opposite: each binds its own `SESSIONS_FILE`
     # name once at import time (`modes.py`'s own copy comes from `from .sessions
