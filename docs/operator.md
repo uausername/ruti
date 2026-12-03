@@ -63,7 +63,11 @@ the screen approver handles it. Install once, then trust it in Codex `/hooks`:
 ruti operator permission-hook --install
 ```
 
-Decisions land in the same `approver.jsonl` / `needs_admin.jsonl` with `"source": "hook"`.
+Its decisions land in `approver.jsonl` with `"source": "hook"`: `approved`, or
+`hook_declined` with the exact command and the reason. A declined request is not queued by
+the hook; the prompt Codex then shows is, once, by the screen approver. Checked live on
+2026-12-03: an allowlisted `cp` outside the sandbox was allowed with no prompt, `curl` was
+left to the prompt and queued once.
 
 ## Trusted guard — `ruti operator guard`
 
