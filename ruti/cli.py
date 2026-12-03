@@ -697,6 +697,18 @@ def operator_approve(once: bool, interval: float, no_require_master: bool) -> No
     approver.loop(interval)
 
 
+@operator_commands.command("permission-hook")
+@click.option("--install", is_flag=True, help="Add the hook to ~/.codex/hooks.json (trust it once in /hooks).")
+def operator_permission_hook(install: bool) -> None:
+    """Answer Codex PermissionRequest hooks from the exact command (run by Codex itself)."""
+    from .operator import permission
+
+    if install:
+        ui.emit_json(permission.install_hook())
+        return
+    raise SystemExit(permission.main())
+
+
 @operator_commands.group("guard")
 def operator_guard() -> None:
     """The trusted copy of the HACCP Codex edit guard (one hook for every worktree)."""

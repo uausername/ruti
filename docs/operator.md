@@ -47,6 +47,24 @@ Codex 0.166 cuts a long command as `[… N lines] ^a view all`; the approver ope
 pager and reads it from the top one line at a time until it shows 100%, and refuses
 if any step moves the view by more than one line.
 
+On the screen a real newline and the TUI's wrap look the same, so a multi-line
+command passes only when every run of its lines is allowed on its own; a long
+wrapped command goes to `needs_admin` there (2026-12-03).
+
+### Exact commands — `ruti operator permission-hook`
+
+Codex 0.171+ calls a `PermissionRequest` hook with the exact command before it shows
+the prompt. The hook applies the same rules (worker worktree, live master, the
+allowlist) to that text, where newlines are real and nothing is wrapped, and answers
+"allow" for that one request; anything else gets no answer, so the prompt appears and
+the screen approver handles it. Install once, then trust it in Codex `/hooks`:
+
+```bash
+ruti operator permission-hook --install
+```
+
+Decisions land in the same `approver.jsonl` / `needs_admin.jsonl` with `"source": "hook"`.
+
 ## Trusted guard — `ruti operator guard`
 
 ```bash
