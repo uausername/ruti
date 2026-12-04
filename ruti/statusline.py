@@ -50,6 +50,17 @@ SEVEN_DAY_ARROW_TIERS: tuple[tuple[float, str], ...] = (
 FIVE_HOUR_ARROW_TIERS: tuple[tuple[float, str], ...] = ((100.0, "31"),)
 
 
+def _last_age(at) -> str:
+    """' 15h ago' for a delegation older than an hour, else ''. Never raises."""
+    try:
+        seconds = time.time() - float(at)
+    except (TypeError, ValueError):
+        return ""
+    if seconds < 3600:
+        return ""
+    return f" {int(seconds // 3600)}h ago" if seconds < 2 * 86400 else f" {int(seconds // 86400)}d ago"
+
+
 def _colour(text: str, code: str) -> str:
     return f"\x1b[{code}m{text}\x1b[0m"
 
@@ -446,7 +457,11 @@ def render(payload: dict[str, Any], snapshot: quota.Quota) -> str:
         if last.get("substituted"):
             segments.append(_colour(f"last:{requested} SUBST", "31"))
         elif not last.get("ok"):
-            segments.append(_colour(f"last:{requested} FAILED", "31"))
+            # With its age once it is old: a master read a day-old timeout as "delegate
+            # is broken" and stopped delegating (2026-12-04).
+            age = _last_age(last.get("at"))
+            what = "TIMEOUT" if last.get("timed_out") else "FAILED"
+            segments.append(_colour(f"last:{requested} {what}{age}", "31"))
         else:
             segments.append(_colour(f"last:{requested}", "36"))
 
