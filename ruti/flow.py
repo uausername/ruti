@@ -540,16 +540,31 @@ def stop(session_id: str, payload: dict[str, Any], *,
         remote_control = bool(facts.get("remote_control"))
     except Exception:
         title, remote_control = None, False
+    from . import flow_harness
+
+    harness = flow_harness.under_harness()
     try:
-        launch(path, cwd, payload.get("permission_mode"), spawn=spawn or subprocess.Popen,
-               seat_args=seat.cli_args() if seat else None, name=title,
-               remote_control=remote_control)
+        if harness:
+            # Under Harness (WSL + tmux) a new window would be a session Harness does not
+            # know: the operator approver, tell-master and the waker would miss it.
+            flow_harness.start(path, cwd, payload.get("permission_mode"),
+                               seat_args=seat.cli_args() if seat else None, name=title,
+                               spawn=spawn or subprocess.Popen)
+        else:
+            launch(path, cwd, payload.get("permission_mode"), spawn=spawn or subprocess.Popen,
+                   seat_args=seat.cli_args() if seat else None, name=title,
+                   remote_control=remote_control)
     except Exception as exc:
         return {"systemMessage": f"ruti flow: could not open a new session ({exc}). The "
                                  f"handoff is at {path} -- start `claude` in {cwd} and ask "
                                  "it to continue from that file."}
-    message = (f"ruti flow: handed off -- a new session is opening in a new window (hop "
-               f"{hop} of {MAX_HOPS}). {close_note(busy)}")
+    if harness:
+        message = (f"ruti flow: handed off -- `harness new` is opening the next session in "
+                   f"this folder (hop {hop} of {MAX_HOPS}); this harness is closed once it "
+                   "is listed.")
+    else:
+        message = (f"ruti flow: handed off -- a new session is opening in a new window (hop "
+                   f"{hop} of {MAX_HOPS}). {close_note(busy)}")
     if seat is not None:
         message += f" on {seat.label()}"
     if title:
@@ -770,7 +785,15 @@ def session_start(payload: dict[str, Any],
     env = os.environ if env is None else env
     session_id = payload.get("session_id")
     handoff = env.get(HANDOFF_ENV)
-    if payload.get("source") != "startup" or not session_id or not handoff:
+    if payload.get("source") != "startup" or not session_id:
+        return None
+    if not handoff and payload.get("cwd"):
+        # Started by `harness new`, which passes no environment: the Stop hook left the
+        # handoff as a pending record for this folder (flow_harness).
+        from . import flow_harness
+
+        handoff = flow_harness.claim_pending(str(payload["cwd"]))
+    if not handoff:
         return None
     path = Path(handoff)
     meta = read_json(path.with_suffix(".json"), default=None)
