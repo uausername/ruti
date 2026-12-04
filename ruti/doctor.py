@@ -766,6 +766,31 @@ def _models_refused_for_auth(timeout: float = 5.0) -> bool:
         return False
 
 
+def _in_wsl() -> bool:
+    try:
+        with open("/proc/sys/kernel/osrelease", encoding="ascii", errors="replace") as fh:
+            return "microsoft" in fh.read().lower()
+    except OSError:
+        return False
+
+
+def _check_proxy_unit(run=None) -> Check:
+    """Off Windows (WSL) the proxy is started by a systemd user unit, not a scheduled
+    task: asking for `schtasks` there always said "not registered" (2026-12-04), and a
+    master read the warning as delegation being down."""
+    run = run or subprocess.run
+    try:
+        state = run(["systemctl", "--user", "is-enabled", WSL_PROXY_UNIT],
+                    capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return Check("proxy-task", WARN, f"cannot ask systemd about {WSL_PROXY_UNIT} ({exc})",
+                     detail="the proxy may not start with WSL")
+    if state.returncode or (state.stdout or "").strip() != "enabled":
+        return Check("proxy-task", WARN, f"{WSL_PROXY_UNIT} is not enabled",
+                     detail=f"the proxy will not start with WSL -- systemctl --user enable --now {WSL_PROXY_UNIT}")
+    return Check("proxy-task", OK, f"{WSL_PROXY_UNIT} starts the proxy with WSL")
+
+
 def _check_proxy_task() -> Check:
     """The proxy must not run elevated.
 
@@ -781,6 +806,8 @@ def _check_proxy_task() -> Check:
     administrator one. Nothing in the proxy needs the rights: :4000 is not a
     privileged port.
     """
+    if _in_wsl():
+        return _check_proxy_unit()
     level = _task_run_level()
     if level is None:
         return Check(

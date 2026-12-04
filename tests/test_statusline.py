@@ -362,3 +362,14 @@ def test_the_show_command_sets_the_view(monkeypatch):
     assert modes.view("s1") == 0
     assert runner.invoke(cli.main, ["show", "all"]).exit_code == 0
     assert modes.view("s1") == 3
+
+
+def test_an_old_failed_delegation_shows_its_age_and_a_timeout_says_so():
+    # 2026-12-04: a day-old timeout read as "delegate is broken now"
+    import time
+    from ruti import statusline
+
+    assert statusline._last_age(time.time() - 60) == ""
+    assert statusline._last_age(time.time() - 15 * 3600) == " 15h ago"
+    assert statusline._last_age(time.time() - 3 * 86400) == " 3d ago"
+    assert statusline._last_age(None) == ""
