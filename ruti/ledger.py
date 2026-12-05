@@ -110,7 +110,8 @@ def ingest_inbox(root: Path | None = None) -> int:
             return 0
         if not _inbox_safe(inbox):
             return 0
-        taken = inbox.with_suffix(".jsonl.ingesting")
+        # Unique per taker: two hosts ingesting at once must not overwrite each other's batch.
+        taken = inbox.with_suffix(f".jsonl.ingesting-{os.getpid()}-{time.time_ns()}")
         os.replace(inbox, taken)  # atomic: a worker appending now starts a fresh inbox
         good: list[str] = []
         total = 0
@@ -122,6 +123,7 @@ def ingest_inbox(root: Path | None = None) -> int:
             except json.JSONDecodeError:
                 continue
             if isinstance(entry, dict) and "event" in entry:
+                entry["sandboxed"] = True  # the worker wrote the file; do not let it say otherwise
                 good.append(json.dumps(entry, ensure_ascii=False))
         ensure_dirs()
         if good:
