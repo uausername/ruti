@@ -354,3 +354,28 @@ def test_a_fresh_flow_request_that_fails_for_good_releases_the_old_session(tmp_p
     assert row["event"] == "failed"
     assert modes.flow_state("s")["launched"] is False
     assert modes.flow_state("s")["handoff"] is None
+
+
+def test_a_fresh_flow_request_whose_start_times_out_gives_up_at_once(tmp_path, monkeypatch):
+    import subprocess
+
+    fake = Fake(state=None)
+
+    def run(argv, *a, **k):
+        if argv[:2] == ["harness", "new"]:
+            raise subprocess.TimeoutExpired(argv, 60)
+        return fake(argv, *a, **k)
+
+    pending = tmp_path / "pending.json"
+    monkeypatch.setattr(flow_harness, "write_pending", lambda *a, **k: pending.write_text("{}"))
+    monkeypatch.setattr(flow_harness, "pending_path", lambda cwd: pending)
+    modes.set_flow_state("s", {"handoff": "/h.md", "launched": True})
+    w = Waker(run=run, sleep=lambda s: None, now=lambda: NOW, quota=lambda: {},
+              root=tmp_path, trust=fake.trusted.extend)  # default max_attempts: no retry anyway
+    w.save(fresh_req())
+    row = w.tick()
+    assert row["event"] == "failed" and "TimeoutExpired" in row["output"]
+    assert w.load()["status"] == "failed"
+    assert modes.flow_state("s")["launched"] is False
+    assert not pending.exists()
+    assert "failed" in (tmp_path / "needs_admin.jsonl").read_text(encoding="utf-8")

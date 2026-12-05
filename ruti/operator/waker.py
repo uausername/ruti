@@ -302,12 +302,17 @@ class Waker:
             out = json.loads(self.run(argv) or "{}")
         except ValueError:
             out = {}
+        except (subprocess.SubprocessError, OSError) as exc:
+            # A timed-out `harness new` used to escape tick() and be retried every minute.
+            out = {"error": repr(exc)[:200]}
         new_id = (out.get("agent") or {}).get("id")
         if not out.get("ok") or not new_id:
+            if req.get("fresh"):
+                return self._give_up(req, "harness new did not start a master", output=str(out)[:300])
             return self._fail(req, "harness new did not start a master", output=str(out)[:300])
         self.sleep(10)
         if not self.find(self.harnesses() or [], new_id):
-            return self._fail(req, "new master is not listed by `harness ps`", new_id=new_id)
+            return (self._give_up if req.get("fresh") else self._fail)(req, "new master is not listed by `harness ps`", new_id=new_id)
         if not self._became_working(new_id, None):
             # A session exists now: retrying would start a second one. Hand it to a person.
             screen = self._screens(req["folder"])
@@ -364,6 +369,25 @@ class Waker:
         req["after"] = self.now() + 300
         self.save(req)
         return self.log("retry", reason=reason, attempt=req["attempts"], **fields)
+
+    def _give_up(self, req: dict, reason: str, **fields) -> dict:
+        """A flow hand-off whose `harness new` failed: no retry, the old session works on.
+
+        A start Harness left "unconfirmed" may still turn up later, so a retry risks two
+        masters, and the old one would sit blocked meanwhile (live 2026-12-05: `harness
+        new` timed out after a WSL restart). `failed` also lands in needs_admin.jsonl.
+        """
+        req["status"] = "failed"
+        self.save(req)
+        self._release_flow(req)
+        if req.get("flow_handoff"):
+            from .. import flow_harness
+
+            # Unclaimed, the handoff would be picked up by the next session opened here.
+            flow_harness.pending_path(req["folder"]).unlink(missing_ok=True)
+        return self.log("failed", reason=reason, released=req.get("flow_session"),
+                        hint="the old session was released and carries on; check `harness ps` "
+                             "for a late new session", **fields)
 
     def _release_flow(self, req: dict) -> None:
         """A failed flow hand-off must not leave the old session blocked: it works again.
