@@ -21,7 +21,7 @@ def test_cli_worktree_round_trip_preserves_original_dirty_state(tmp_path, monkey
     (source / "existing.txt").write_text("user staged work\n")
     real_run(["git", "add", "existing.txt"], cwd=source).check()
     staged_before = real_run(["git", "diff", "--cached"], cwd=source).stdout
-    monkeypatch.setattr(delegate, "STATE_ROOT", tmp_path / "state")
+    monkeypatch.setattr(delegate, "WRITE_ROOT", tmp_path / "state")
     monkeypatch.setattr(delegate, "_opencode_executable", lambda: "fake-opencode")
     monkeypatch.setattr(delegate, "probe", lambda *a: delegate.Probe("free"))
     monkeypatch.setattr(delegate, "_router_alias", lambda *a: False)

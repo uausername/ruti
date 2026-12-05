@@ -435,6 +435,14 @@ class Waker:
                                      "Claude will ask for trust there", folders=now_refused)
                 except Exception as exc:  # noqa: BLE001
                     self.log("error", error=f"trust sweep failed: {exc!r}")
+            try:  # events a sandboxed Codex worker left in its scratch inbox
+                from .. import ledger
+
+                n = ledger.ingest_inbox()
+                if n > 0:
+                    self.log("ingested", lines=n)
+            except Exception as exc:  # noqa: BLE001
+                self.log("error", error=f"ledger ingest failed: {exc!r}")
             try:
                 self.tick()
             except Exception as exc:  # noqa: BLE001 -- the service must keep running
