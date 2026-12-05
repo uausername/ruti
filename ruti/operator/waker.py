@@ -215,6 +215,11 @@ class Waker:
 
     @staticmethod
     def message(req: dict, fresh: bool) -> str:
+        if req.get("flow_handoff"):
+            # The English flow prompt, already written where the handoffs are written.
+            from .. import flow_harness
+
+            return flow_harness.prompt(req["flow_handoff"])
         cp, why = req.get("checkpoint", ""), req.get("reason") or "pause"
         if fresh:
             return (f"[ruti operator wake] Ты мастер Claude связки Harness -> Codex. Предыдущая "
@@ -243,6 +248,12 @@ class Waker:
         if rows is None:
             return self.log("error", error="`harness ps` failed")
         old = self.find(rows, req["harness_id"]) if req.get("harness_id") else None
+        if req.get("fresh"):
+            # A flow hand-off never pokes: the old session wrote the handoff and is still
+            # finishing its turn, so a `working` one is waited out, not closed.
+            if old and old.get("state") == "working":
+                return None
+            return self._fresh(req, old)
         if old and old.get("state") == "working":
             return self._close(req, "done", how="already working")
         idle_for = None
@@ -264,6 +275,7 @@ class Waker:
         if not Path(req["folder"]).is_dir():
             req["status"] = "failed"
             self.save(req)
+            self._release_flow(req)
             return self.log("failed", reason="master folder no longer exists; prepare a new worktree "
                             "and re-arm resume-at with --folder", folder=req["folder"])
         try:
@@ -272,13 +284,20 @@ class Waker:
                 self.log("trusted", folder=req["folder"], changes=added)
         except Exception as exc:  # noqa: BLE001 -- the trust screen check below still catches it
             self.log("error", error=f"pre-trusting the folder failed: {exc!r}")
+        name = req.get("name") or f"master (resumed {time.strftime('%m-%d %H:%M')})"
         argv = ["harness", "new", "claude", req["folder"], "--json",
-                "--name", f"master (resumed {time.strftime('%m-%d %H:%M')})",
+                "--name", name,
                 "--mode", req.get("permission_mode", "auto"),
                 "--task", self.message(req, fresh=True)]
         if req.get("model"):
             argv[4:4] = ["--model", req["model"]]
         self.log("start", folder=req["folder"], replaces=(old or {}).get("id"))
+        if req.get("flow_handoff"):
+            # A process `harness new` starts inherits nothing from us: the pending record
+            # is how the new session finds the handoff (SessionStart -> claim_pending).
+            from .. import flow_harness
+
+            flow_harness.write_pending(Path(req["flow_handoff"]), req["folder"])
         try:
             out = json.loads(self.run(argv) or "{}")
         except ValueError:
@@ -297,8 +316,13 @@ class Waker:
             req["status"] = "failed"
             req["new_id"] = new_id
             self.save(req)
+            self._release_flow(req)
             return self.log("failed", reason=why, new_id=new_id, old_kept=(old or {}).get("id"))
         closed = self._close_old(old) if old and old.get("state") != "working" else None
+        if req.get("flow_session"):
+            from .. import flow_harness
+
+            flow_harness.record_successor(req["flow_session"], new_id)
         return self._close(req, "done", how="new session", new_id=new_id, closed=closed)
 
     def _screens(self, folder: str) -> str:
@@ -335,10 +359,22 @@ class Waker:
         if req["attempts"] >= self.max_attempts:
             req["status"] = "failed"
             self.save(req)
+            self._release_flow(req)
             return self.log("failed", reason=reason, **fields)
         req["after"] = self.now() + 300
         self.save(req)
         return self.log("retry", reason=reason, attempt=req["attempts"], **fields)
+
+    def _release_flow(self, req: dict) -> None:
+        """A failed flow hand-off must not leave the old session blocked: it works again.
+
+        Only when the request carries a flow session, so an ordinary `resume-at` is
+        untouched.
+        """
+        if req.get("flow_session"):
+            from .. import flow_harness
+
+            flow_harness.release(req["flow_session"])
 
     def loop(self, interval: float = 60.0) -> None:
         self.log("started", pid_self=str(os.getpid()))
@@ -414,7 +450,20 @@ class Waker:
 
 
 def request(*, harness_id: str, folder: str, checkpoint: str, after: float, reason: str,
-            mode: str = "auto", model: str | None = None, now: float | None = None) -> dict:
-    return {"status": "pending", "mode": mode, "harness_id": harness_id, "folder": folder.rstrip("/"),
-            "checkpoint": checkpoint, "after": after, "reason": reason, "model": model,
-            "set_at": now if now is not None else time.time(), "attempts": 0}
+            mode: str = "auto", model: str | None = None, now: float | None = None,
+            fresh: bool = False, permission_mode: str | None = None, name: str | None = None,
+            flow_session: str | None = None, flow_handoff: str | None = None) -> dict:
+    req = {"status": "pending", "mode": mode, "harness_id": harness_id, "folder": folder.rstrip("/"),
+           "checkpoint": checkpoint, "after": after, "reason": reason, "model": model,
+           "set_at": now if now is not None else time.time(), "attempts": 0, "fresh": fresh}
+    # Present only when they mean something: a paused master's `resume-at` carries none of
+    # these, and an absent key is how the waker tells a flow hand-off from a resume.
+    if permission_mode is not None:
+        req["permission_mode"] = permission_mode
+    if name is not None:
+        req["name"] = name
+    if flow_session is not None:
+        req["flow_session"] = flow_session
+    if flow_handoff is not None:
+        req["flow_handoff"] = flow_handoff
+    return req
