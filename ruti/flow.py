@@ -549,7 +549,7 @@ def stop(session_id: str, payload: dict[str, Any], *,
             # know: the operator approver, tell-master and the waker would miss it.
             flow_harness.start(path, cwd, payload.get("permission_mode"),
                                seat_args=seat.cli_args() if seat else None, name=title,
-                               session_id=session_id, spawn=spawn or subprocess.Popen)
+                               session_id=session_id)
         else:
             launch(path, cwd, payload.get("permission_mode"), spawn=spawn or subprocess.Popen,
                    seat_args=seat.cli_args() if seat else None, name=title,
@@ -559,9 +559,9 @@ def stop(session_id: str, payload: dict[str, Any], *,
                                  f"handoff is at {path} -- start `claude` in {cwd} and ask "
                                  "it to continue from that file."}
     if harness:
-        message = (f"ruti flow: handed off -- `harness new` is opening the next session in "
-                   f"this folder (hop {hop} of {MAX_HOPS}); this harness is closed once it "
-                   "is listed.")
+        message = (f"ruti flow: handed off -- the operator waker opens the next session in "
+                   f"this folder within a minute or two (hop {hop} of {MAX_HOPS}) and then "
+                   "closes this one.")
     else:
         message = (f"ruti flow: handed off -- a new session is opening in a new window (hop "
                    f"{hop} of {MAX_HOPS}). {close_note(busy)}")

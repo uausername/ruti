@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from ruti import flow_harness, modes
 from ruti.operator import waker
 from ruti.operator.waker import Waker
 
@@ -308,3 +309,48 @@ def test_ysk_store_change_is_collected_between_ticks(tmp_path, monkeypatch):
     w._sleep_watching_ysk(20, step=5)
     assert steps == [5, 5, 5, 5] and len(collected) == 1
 
+
+def fresh_req(**over):
+    base = dict(harness_id="old", folder=FOLDER, checkpoint="/h.md", after=NOW - 1,
+                reason="ruti flow hand-off", fresh=True, permission_mode="auto",
+                name="Next (flow 2/5)", flow_session="s", flow_handoff="/h.md", now=NOW)
+    base.update(over)
+    return waker.request(**base)
+
+
+def test_a_fresh_request_skips_the_poke_and_records_the_successor(tmp_path, monkeypatch):
+    fake = Fake(last=NOW - 60)  # idle and recently active: an ordinary request would poke
+    w = make(tmp_path, fake)
+    modes.set_flow_state("s", {"handoff": "/h.md", "launched": True})
+    writes = []
+    monkeypatch.setattr(flow_harness, "write_pending", lambda *a, **k: writes.append(a))
+    w.save(fresh_req())
+    row = w.tick()
+    assert row["event"] == "done" and row["how"] == "new session" and row["new_id"] == "new"
+    assert not any(c[:2] == ["tmux", "load-buffer"] for c in fake.calls)
+    new = next(c for c in fake.calls if c[:2] == ["harness", "new"])
+    assert new[new.index("--name") + 1] == "Next (flow 2/5)"
+    assert modes.flow_state("s")["successor"] == "new"
+    assert len(writes) == 1 and writes[0][1] == FOLDER
+    assert str(writes[0][0]).replace("\\", "/").endswith("h.md")
+
+
+def test_a_fresh_request_waits_while_the_old_session_is_still_working(tmp_path):
+    fake = Fake(state="working")
+    w = make(tmp_path, fake)
+    w.save(fresh_req())
+    assert w.tick() is None
+    assert not any(c[:2] == ["harness", "new"] for c in fake.calls)
+
+
+def test_a_fresh_flow_request_that_fails_for_good_releases_the_old_session(tmp_path, monkeypatch):
+    fake = Fake(state=None, new_ok=False)
+    monkeypatch.setattr(flow_harness, "write_pending", lambda *a, **k: None)
+    modes.set_flow_state("s", {"handoff": "/h.md", "launched": True})
+    w = Waker(run=fake, sleep=lambda s: None, now=lambda: NOW, quota=lambda: {},
+              root=tmp_path, max_attempts=1, trust=fake.trusted.extend)
+    w.save(fresh_req())
+    row = w.tick()
+    assert row["event"] == "failed"
+    assert modes.flow_state("s")["launched"] is False
+    assert modes.flow_state("s")["handoff"] is None

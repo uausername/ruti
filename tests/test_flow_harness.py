@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -38,94 +39,46 @@ def test_pending_is_claimed_once_and_expires(tmp_path):
     assert flow_harness.claim_pending(CWD, now=1000 + flow_harness.PENDING_TTL + 1) is None
 
 
-def test_start_spawns_a_detached_helper_that_harness_sees_as_the_person(tmp_path):
-    calls = []
-    env = {"TMUX_PANE": "%7", "TMUX": "/tmp/tmux-1000/default,1,0", "HARNESS_NATIVE_LAUNCH_TOKEN": "t",
-           "CLAUDE_CODE_SESSION_ID": "s", "CLAUDECODE": "1", "PATH": "/bin"}
-    import subprocess as sp
-    ps = json.dumps({"harnesses": [{"id": "old", "self": True}, {"id": "admin", "self": False}]})
-    argv = flow_harness.start(tmp_path / "h.md", CWD, "auto", seat_args=["--model", "opus", "--effort", "high"],
-                              name="Next step (flow 2/5)", session_id="sess-old", env=env, spawn=lambda a, **k: calls.append((a, k)),
-                              run=lambda a, **k: sp.CompletedProcess(a, 0, ps, ""))
-    a, k = calls[0]
-    assert a == argv and a[1:4] == ["-m", "ruti.flow_harness", "run"]
-    assert a[a.index("--old") + 1] == "old" and a[a.index("--mode") + 1] == "auto"
-    assert a[a.index("--model") + 1] == "opus" and "--effort" not in a
-    assert a[a.index("--session") + 1] == "sess-old"
-    # Harness knows its caller by the pane: with it the helper was the old master itself,
-    # its continuation could not start Codex (DEPTH) and its close was refused (2026-12-04).
-    assert k["start_new_session"] and set(k["env"]) == {"PATH"}
-    assert flow_harness.claim_pending(CWD) == str(tmp_path / "h.md")
+def test_start_files_a_fresh_waker_request_started_by_the_person(tmp_path):
+    saved = []
+    ps = json.dumps({"harnesses": [
+        {"id": "self-id", "self": True, "agent": "Claude Code", "state": "working", "folder": CWD},
+        {"id": "other", "self": False, "agent": "Claude Code", "state": "idle", "folder": CWD},
+    ]})
+
+    def run(argv, **kwargs):
+        assert argv == ["harness", "ps", "--json"]
+        return subprocess.CompletedProcess(argv, 0, ps, "")
+
+    req = flow_harness.start(tmp_path / "h.md", CWD, "auto",
+                             seat_args=["--model", "opus", "--effort", "high"],
+                             name="Next step (flow 2/5)", session_id="sess-old",
+                             env={"TMUX_PANE": "%7"}, run=run, save=saved.append)
+    assert saved == [req]  # the injected saver, not a real Waker file
+    assert req["harness_id"] == "self-id"
+    assert req["folder"] == CWD.rstrip("/")
+    assert req["checkpoint"] == req["flow_handoff"] == str(tmp_path / "h.md")
+    assert req["fresh"] is True and req["mode"] == "auto"
+    assert req["permission_mode"] == "auto"
+    assert req["model"] == "opus"
+    assert req["flow_session"] == "sess-old"
+    assert req["name"] == "Next step (flow 2/5)" and req["reason"] == "ruti flow hand-off"
 
 
-class FakeHarness:
-    def __init__(self, old_states=("working", "idle"), new_ok=True, closes=True):
-        self.old_states = list(old_states)
-        self.new_ok, self.closes = new_ok, closes
-        self.listed_new = False
-        self.old_open = True
-        self.calls = []
+def test_start_falls_back_to_the_single_claude_in_the_folder(tmp_path):
+    saved = []
+    ps = json.dumps({"harnesses": [
+        {"id": "only", "agent": "Claude Code", "state": "idle", "folder": CWD},
+        {"id": "codex", "agent": "Codex", "state": "idle", "folder": CWD},
+    ]})
 
-    def __call__(self, argv):
-        self.calls.append(argv)
-        if argv[:2] == ["harness", "ps"]:
-            rows = []
-            if self.old_open:
-                state = self.old_states.pop(0) if len(self.old_states) > 1 else self.old_states[0]
-                rows.append({"id": "old", "agent": "Claude Code", "state": state, "folder": CWD})
-            if self.listed_new:
-                rows.append({"id": "new", "agent": "Claude Code", "state": "working", "folder": CWD})
-            return json.dumps({"harnesses": rows})
-        if argv[:2] == ["harness", "new"]:
-            if not self.new_ok:
-                return json.dumps({"ok": False, "error": "x"})
-            self.listed_new = True
-            return json.dumps({"ok": True, "agent": {"id": "new"}})
-        if argv[:2] == ["harness", "close"]:
-            if self.closes:
-                self.old_open = False
-            return "{}"
-        raise AssertionError(argv)
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, ps, "")
 
-
-def helper(fake):
-    return flow_harness.Helper(run=fake, sleep=lambda s: None, trust=lambda f: None)
-
-
-def handed_off(session="sess-old"):
-    modes.set_flow_state(session, {"hop": 1, "handoff": "/h.md", "launched": True})
-    return session
-
-
-def test_helper_starts_the_continuation_then_closes_the_old_master(state):
-    fake = FakeHarness()
-    out = helper(fake).go("/h.md", CWD, "old", "auto", "opus", "Next (flow 2/5)", handed_off())
-    assert modes.flow_state("sess-old")["successor"] == "new"
-    assert modes.flow_state("sess-old")["launched"]
-    assert out["event"] == "done" and out["closed"] == "old" and out["new_id"] == "new"
-    new = next(c for c in fake.calls if c[:2] == ["harness", "new"])
-    assert new[2:4] == ["claude", CWD] and new[new.index("--mode") + 1] == "auto"
-    assert "/h.md" in new[new.index("--task") + 1]
-    # closed only after the new one is listed
-    assert fake.calls.index(new) < next(i for i, c in enumerate(fake.calls) if c[:2] == ["harness", "close"])
-
-
-def test_a_failed_start_goes_to_needs_admin_closes_nothing_and_releases_the_old_one(state):
-    fake = FakeHarness(new_ok=False)
-    assert helper(fake).go("/h.md", CWD, "old", session=handed_off())["event"] == "needs_admin"
-    st = modes.flow_state("sess-old")
-    assert not st["launched"] and st["handoff"] is None and st["hop"] == 1
-    assert not any(c[:2] == ["harness", "close"] for c in fake.calls)
-    assert (state / "operator" / "needs_admin.jsonl").exists()
-
-
-def test_an_old_master_that_will_not_close_goes_to_needs_admin(state):
-    fake = FakeHarness(closes=False)
-    out = helper(fake).go("/h.md", CWD, "old", session=handed_off())
-    assert out["event"] == "needs_admin" and out["old_id"] == "old"
-    # the continuation has the work: the old one stays handed off
-    assert modes.flow_state("sess-old")["launched"]
-    assert ["harness", "close", "old", "--now"] in fake.calls
+    req = flow_harness.start(tmp_path / "h.md", CWD, "plan", run=run, save=saved.append)
+    assert req["harness_id"] == "only"
+    assert req["permission_mode"] == "plan"
+    assert saved == [req]
 
 
 def test_session_start_takes_the_pending_handoff_without_the_env(tmp_path, monkeypatch):
@@ -144,8 +97,8 @@ def test_session_start_takes_the_pending_handoff_without_the_env(tmp_path, monke
 def test_without_the_hooks_id_the_old_one_is_the_single_claude_in_the_folder():
     rows = [{"id": "a", "agent": "Claude Code", "state": "idle", "folder": CWD},
             {"id": "b", "agent": "Codex", "state": "idle", "folder": CWD}]
-    assert flow_harness.Helper.old_of(rows, "", CWD + "/")["id"] == "a"
-    assert flow_harness.Helper.old_of(rows + [dict(rows[0], id="c")], "", CWD) is None
+    assert flow_harness.old_of(rows, "", CWD + "/")["id"] == "a"
+    assert flow_harness.old_of(rows + [dict(rows[0], id="c")], "", CWD) is None
 
 
 def ps(*rows):
