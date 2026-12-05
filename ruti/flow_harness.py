@@ -14,8 +14,20 @@ waker does for a fresh master:
 2. waits until `harness ps` lists the new session;
 3. waits until the old one (its id, read by the hook from `harness ps`) is no longer working, then
    `harness close` -- with `--now` if a background command still holds it;
-4. on any failure writes `needs_admin` and leaves both sessions as they are, never
-   starting a second continuation.
+4. on any failure writes `needs_admin` and never starts a second continuation. When the
+   continuation did not start, the old session is released (its flow state reset, as
+   `ruti mode flow off`/`on` would) so it can work again; when only the close failed, the
+   new one keeps the work and `needs_admin` names the old one to close by hand.
+
+The helper must reach Harness as the person, not as the session it replaces: `harness`
+knows its caller by `TMUX_PANE`, so a helper that kept it acted as the old master. Its
+`harness new` then made the continuation "started by an agent", which may not start
+harnesses itself (DEPTH -- no Codex workers), and its `harness close` of a master the
+person started was refused (an agent closes only what it started). Live on 2026-12-04.
+
+The successor's id is recorded in the old session's flow state. A session resumed while
+marked handed off, with no live successor (`on_resume`), is released the same way --
+otherwise the Stop hook ends each of its turns (Administrator, 2026-12-05).
 
 A process started by `harness new` does not inherit our environment, so the new session
 finds its handoff through the pending record for its folder (`claim_pending`), not
@@ -93,13 +105,20 @@ def claim_pending(cwd: str, now: float | None = None) -> str | None:
     return str(data.get("handoff") or "") or None
 
 
+# What a helper must not carry: this session's credentials, and what Harness knows a
+# caller by (the pane) -- see the module docstring.
+_NOT_INHERITED = ("CLAUDECODE", "HARNESS_NATIVE_LAUNCH_TOKEN", "TMUX_PANE", "TMUX")
+# Harness states in which a session is not there to work.
+_GONE = ("closed", "stopped", "gone", "failed", "offline")
+
+
 def prompt(handoff: Path | str) -> str:
     return f"Continue the task from the ruti flow handoff in your context (file: {handoff})."
 
 
 def start(handoff: Path, cwd: str, permission_mode: str | None, *,
           seat_args: list[str] | None = None, name: str | None = None,
-          env: Mapping[str, str] | None = None,
+          session_id: str | None = None, env: Mapping[str, str] | None = None,
           spawn: Callable[..., Any] = subprocess.Popen,
           run: Callable[..., Any] | None = None) -> list[str]:
     """From the Stop hook: record the pending handoff and start the detached helper."""
@@ -115,9 +134,10 @@ def start(handoff: Path, cwd: str, permission_mode: str | None, *,
         argv += ["--model", seat[seat.index("--model") + 1]]
     if name:
         argv += ["--name", name]
-    # Not this session's credentials or markers: the helper only talks to Harness.
+    if session_id:
+        argv += ["--session", session_id]
     child_env = {k: v for k, v in env.items()
-                 if not (k.startswith("CLAUDE_CODE_") or k in ("CLAUDECODE", "HARNESS_NATIVE_LAUNCH_TOKEN"))}
+                 if not (k.startswith("CLAUDE_CODE_") or k in _NOT_INHERITED)}
     log = open(_dir() / "harness-helper.log", "a", encoding="utf-8")  # noqa: SIM115 -- handed to the child
     spawn(argv, env=child_env, cwd=cwd if os.path.isdir(cwd) else None,
           stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True)
@@ -169,7 +189,7 @@ class Helper:
     @staticmethod
     def live(rows: list[dict], harness_id: str) -> dict | None:
         return next((r for r in rows if r.get("id") == harness_id
-                     and r.get("state") not in ("closed", "stopped")), None)
+                     and r.get("state") not in _GONE), None)
 
     @staticmethod
     def old_of(rows: list[dict], old_id: str, cwd: str) -> dict | None:
@@ -178,11 +198,11 @@ class Helper:
         if old_id:
             return Helper.live(rows, old_id)
         hits = [r for r in rows if (r.get("folder") or "").rstrip("/") == cwd.rstrip("/")
-                and "claude" in (r.get("agent") or "").lower() and r.get("state") not in ("closed", "stopped")]
+                and "claude" in (r.get("agent") or "").lower() and r.get("state") not in _GONE]
         return hits[0] if len(hits) == 1 else None
 
     def go(self, handoff: str, cwd: str, old_id: str, mode: str | None = None,
-           model: str | None = None, name: str | None = None) -> dict:
+           model: str | None = None, name: str | None = None, session: str | None = None) -> dict:
         old = self.old_of(self.rows(), old_id, cwd)
         try:
             (self.trust or _trust)([cwd])
@@ -201,15 +221,18 @@ class Helper:
             out = {"error": repr(exc)}
         new_id = (out.get("agent") or {}).get("id")
         if not out.get("ok") or not new_id:
+            release(session)
             return self.log("needs_admin", reason="ruti flow: harness new did not start the continuation; "
                             f"start it by hand from {handoff}", output=str(out)[:300], cwd=cwd)
         for _ in range(LISTED_WAIT // 5):
-            if any(r.get("id") == new_id for r in self.rows()):
+            if self.live(self.rows(), new_id):
                 break
             self.sleep(5)
         else:
+            release(session)
             return self.log("needs_admin", reason="ruti flow: the continuation is not listed by `harness ps`; "
-                            "old session kept", new_id=new_id, old_id=(old or {}).get("id"))
+                            "old session released to go on", new_id=new_id, old_id=(old or {}).get("id"))
+        record_successor(session, new_id)
         if not old:
             return self.log("done", new_id=new_id, closed=None, note="old session not found")
         for _ in range(OLD_IDLE_WAIT // 5):
@@ -226,6 +249,58 @@ class Helper:
                         "may be listed", new_id=new_id, old_id=old["id"])
 
 
+def release(session_id: str | None) -> bool:
+    """Undo a hand-off whose continuation is not there: the session works again and asks
+    for a new handoff when flow's threshold comes round, as after `ruti mode flow off`/`on`."""
+    if not session_id:
+        return False
+    from . import modes
+
+    state = modes.flow_state(session_id)
+    modes.set_flow_state(session_id, {**state, "noticed": False, "handoff": None,
+                                      "launched": False, "successor": None})
+    return True
+
+
+def record_successor(session_id: str | None, new_id: str) -> None:
+    if session_id:
+        from . import modes
+
+        modes.set_flow_state(session_id, {**modes.flow_state(session_id), "successor": new_id})
+
+
+def on_resume(session_id: str, cwd: str | None, env: Mapping[str, str] | None = None,
+              run: Callable[..., Any] | None = None) -> tuple[str, str] | None:
+    """A session resumed while marked handed off: released unless its continuation is
+    live. Under Harness only -- elsewhere there is no list to ask."""
+    from . import modes
+
+    state = modes.flow_state(session_id)
+    if not state.get("launched") or not under_harness(env):
+        return None
+    try:
+        out = (run or subprocess.run)(["harness", "ps", "--json"], capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace", timeout=15,
+                                      env=dict(os.environ if env is None else env))
+        rows = json.loads(out.stdout or "{}").get("harnesses") or []
+    except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
+        return None  # cannot tell: leave it as it is
+    successor = state.get("successor")
+    if successor:
+        alive = Helper.live(rows, successor) is not None
+    else:  # handed off before successors were recorded: any other live Claude here
+        alive = any(r for r in rows if not r.get("self") and r.get("state") not in _GONE
+                    and "claude" in (r.get("agent") or "").lower()
+                    and (r.get("folder") or "").rstrip("/") == (cwd or "").rstrip("/"))
+    if alive:
+        return None
+    release(session_id)
+    msg = ("ruti flow: this session had handed off, but no continuation is running -- "
+           "released: carry on with the task here.")
+    return msg, msg + (f" The handoff written then is at {state['handoff']}."
+                       if state.get("handoff") else "")
+
+
 def _trust(folders: list[str]) -> Any:
     from .operator import trust as trust_mod
     return trust_mod.trust_everywhere(folders)
@@ -237,11 +312,12 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run")
     for flag in ("--handoff", "--cwd"):
         r.add_argument(flag, required=True)
-    for flag in ("--old", "--mode", "--model", "--name"):
+    for flag in ("--old", "--mode", "--model", "--name", "--session"):
         r.add_argument(flag, default="")
     a = p.parse_args(argv)
     try:
-        Helper().go(a.handoff, a.cwd, a.old, a.mode or None, a.model or None, a.name or None)
+        Helper().go(a.handoff, a.cwd, a.old, a.mode or None, a.model or None, a.name or None,
+                    a.session or None)
     except Exception as exc:  # noqa: BLE001 -- a detached helper has nobody to raise to
         Helper().log("needs_admin", reason=f"ruti flow: helper crashed: {exc!r}", cwd=a.cwd)
         return 1

@@ -549,7 +549,7 @@ def stop(session_id: str, payload: dict[str, Any], *,
             # know: the operator approver, tell-master and the waker would miss it.
             flow_harness.start(path, cwd, payload.get("permission_mode"),
                                seat_args=seat.cli_args() if seat else None, name=title,
-                               spawn=spawn or subprocess.Popen)
+                               session_id=session_id, spawn=spawn or subprocess.Popen)
         else:
             launch(path, cwd, payload.get("permission_mode"), spawn=spawn or subprocess.Popen,
                    seat_args=seat.cli_args() if seat else None, name=title,
@@ -785,6 +785,12 @@ def session_start(payload: dict[str, Any],
     env = os.environ if env is None else env
     session_id = payload.get("session_id")
     handoff = env.get(HANDOFF_ENV)
+    if payload.get("source") == "resume" and session_id:
+        # Resumed while marked handed off -- after a reboot, say -- with nothing carrying
+        # the work on: without this the Stop hook ends every turn (flow_harness.on_resume).
+        from . import flow_harness
+
+        return flow_harness.on_resume(session_id, payload.get("cwd"))
     if payload.get("source") != "startup" or not session_id:
         return None
     if not handoff and payload.get("cwd"):
