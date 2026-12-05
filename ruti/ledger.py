@@ -30,14 +30,18 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import time
 from pathlib import Path
 from typing import Any, Iterator
 
 from . import usage
-from .config import STATE_ROOT, ensure_dirs, read_json
+from .config import SANDBOX_ROOT, SANDBOXED, STATE_ROOT, ensure_dirs, read_json
 
 LEDGER = STATE_ROOT / "ledger.jsonl"
+# Where a sandboxed worker (STATE_ROOT read-only) leaves events; the host ingests them.
+INBOX = SANDBOX_ROOT / "ledger-inbox.jsonl"
+MAX_INGEST_LINES = 10000
 MAX_BYTES = 4 * 1024 * 1024
 
 # Rough and stated as such: used only to render counts in a more familiar unit.
@@ -66,14 +70,17 @@ def record(event: str, **fields: Any) -> None:
     """Append one event. Never raises: bookkeeping must not break the thing it measures."""
     try:
         ensure_dirs()
-        if LEDGER.exists() and LEDGER.stat().st_size > MAX_BYTES:
+        if not SANDBOXED and LEDGER.exists() and LEDGER.stat().st_size > MAX_BYTES:
             LEDGER.replace(LEDGER.with_suffix(".jsonl.1"))
         from . import sessions
         entry = {"at": time.time(), "event": event, "session": current_session(),
                  "host": sessions.current_host(), **fields}
+        if SANDBOXED:
+            entry["sandboxed"] = True
+        target = INBOX if SANDBOXED else LEDGER
         # Append mode with a single small write: atomic enough for line-oriented data,
         # and cheaper than taking a lock on something written this often.
-        with LEDGER.open("a", encoding="utf-8") as handle:
+        with target.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -81,10 +88,63 @@ def record(event: str, **fields: Any) -> None:
         pass
 
 
+def _inbox_safe(inbox: Path) -> bool:
+    """The inbox sits in shared /tmp, so only trust a file only this user could have made."""
+    st = os.lstat(inbox)
+    if not stat.S_ISREG(st.st_mode):  # also rejects symlinks
+        return False
+    if not hasattr(os, "getuid"):
+        return True
+    parent = os.lstat(inbox.parent)
+    return (st.st_uid == os.getuid() and parent.st_uid == os.getuid()
+            and not parent.st_mode & 0o022)
+
+
+def ingest_inbox(root: Path | None = None) -> int:
+    """Move a sandboxed worker's events into the real ledger. Host side only; never raises."""
+    if SANDBOXED:
+        return 0
+    inbox = root or INBOX
+    try:
+        if not inbox.exists() and not inbox.is_symlink():
+            return 0
+        if not _inbox_safe(inbox):
+            return 0
+        taken = inbox.with_suffix(".jsonl.ingesting")
+        os.replace(inbox, taken)  # atomic: a worker appending now starts a fresh inbox
+        good: list[str] = []
+        total = 0
+        with taken.open("rb") as handle:
+            raw = handle.read(MAX_BYTES + 1)[:MAX_BYTES]
+        for line in raw.decode("utf-8", errors="replace").splitlines()[:MAX_INGEST_LINES]:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and "event" in entry:
+                good.append(json.dumps(entry, ensure_ascii=False))
+        ensure_dirs()
+        if good:
+            with LEDGER.open("a", encoding="utf-8") as handle:
+                handle.write("\n".join(good) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+        total = len(good)
+        taken.unlink(missing_ok=True)
+        return total
+    except Exception:
+        return 0
+
+
 def read_events(since_days: float | None = None) -> list[dict[str, Any]]:
     cutoff = time.time() - since_days * 86400 if since_days else 0.0
     events: list[dict[str, Any]] = []
-    for path in (LEDGER.with_suffix(".jsonl.1"), LEDGER):
+    if not SANDBOXED:
+        ingest_inbox()
+    paths = [LEDGER.with_suffix(".jsonl.1"), LEDGER]
+    if SANDBOXED:
+        paths.append(INBOX)
+    for path in paths:
         if not path.exists():
             continue
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():

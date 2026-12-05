@@ -32,13 +32,26 @@ from typing import Any
 
 from . import delegate_config, proc, runs, sessions, worktrees
 from . import usage as usage_mod
-from .config import LOG_DIR, PROXY_BASE, STATE_ROOT, ensure_dirs, read_json, write_json, proxy_headers
+from .config import (LOG_DIR, PROXY_BASE, SANDBOX_ROOT, SANDBOXED, WRITE_ROOT, ensure_dirs,
+                     read_json, write_json, proxy_headers)
 
 DEFAULT_TIMEOUT = 900.0
 
+
+def _sandbox_xdg(env: dict[str, str]) -> None:
+    """Point opencode's data/state/cache dirs somewhere writable inside the sandbox."""
+    for var, leaf in (("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"),
+                      ("XDG_CACHE_HOME", "cache")):
+        current = env.get(var)
+        if current and os.access(current, os.W_OK):
+            continue
+        target = SANDBOX_ROOT / "xdg" / leaf
+        target.mkdir(parents=True, exist_ok=True)
+        env[var] = str(target)
+
 # Written while a delegate is running so the status line can say what is executing
 # right now, rather than only what finished last.
-RUNNING_FILE = STATE_ROOT / "running.json"
+RUNNING_FILE = WRITE_ROOT / "running.json"
 
 # Directories a delegate fills as a side effect of running code, never as work. Listed
 # by name rather than by path: they turn up nested as readily as at the top level.
@@ -391,6 +404,8 @@ def run(
                 permissions = {"*": permissions}
             agent["permission"] = {**permissions, "external_directory": "deny"}
             child_env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+        if SANDBOXED:
+            _sandbox_xdg(child_env)
     except (ValueError, TypeError, AttributeError) as exc:
         outcome.error = f"invalid child configuration: {exc}"
         outcome.exit_code = -1
@@ -406,7 +421,7 @@ def run(
     manifest = LOG_DIR / f"worktree-{outcome.run_id}.json"
     if isolated:
         try:
-            workspace = worktrees.prepare(directory, STATE_ROOT / "worktrees" / outcome.run_id)
+            workspace = worktrees.prepare(directory, WRITE_ROOT / "worktrees" / outcome.run_id)
             directory = workspace.directory
             outcome.worktree = workspace.summary()
             write_json(manifest, outcome.worktree)

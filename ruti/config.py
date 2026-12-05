@@ -19,6 +19,7 @@ import contextlib
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Iterator
@@ -57,12 +58,39 @@ QUOTA_FILE = STATE_ROOT / "quota.json"
 CALIBRATION_FILE = STATE_ROOT / "calibration.json"
 POLICY_FILE = STATE_ROOT / "policy.toml"
 CA_BUNDLE = STATE_ROOT / "ca-bundle.pem"
-LOG_DIR = STATE_ROOT / "logs"
-LOCK_DIR = STATE_ROOT / "locks"
+
+def _writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        return os.access(path, os.W_OK)
+    except OSError:
+        return False
+
+
+# Codex runs workers in a sandbox where STATE_ROOT is read-only. It must stay that way:
+# operator/waker requests and flow state there act with the person's authority, so the
+# sandbox gets its own scratch root instead of write access to the real one.
+SANDBOXED = not _writable(STATE_ROOT)
+SANDBOX_ROOT = (Path(tempfile.gettempdir())
+                / f"ruti-{os.getuid() if hasattr(os, 'getuid') else 'user'}" / "sandbox")
+WRITE_ROOT = SANDBOX_ROOT if SANDBOXED else STATE_ROOT
+LOG_DIR = WRITE_ROOT / "logs"
+LOCK_DIR = WRITE_ROOT / "locks"
 
 
 def ensure_dirs() -> None:
-    for directory in (STATE_ROOT, LOG_DIR, LOCK_DIR):
+    if SANDBOXED:
+        # /tmp is shared with the host: keep the scratch root private to this user.
+        fresh = not SANDBOX_ROOT.exists()
+        SANDBOX_ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if fresh:
+            with contextlib.suppress(OSError):
+                SANDBOX_ROOT.parent.chmod(0o700)
+                SANDBOX_ROOT.chmod(0o700)
+        dirs: tuple[Path, ...] = (LOG_DIR, LOCK_DIR)
+    else:
+        dirs = (STATE_ROOT, LOG_DIR, LOCK_DIR)
+    for directory in dirs:
         directory.mkdir(parents=True, exist_ok=True)
 
 
