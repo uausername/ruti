@@ -64,10 +64,11 @@ COUNCIL_LEVELS: tuple[str, ...] = ("off", "on", "auto")
 # of the toolchain shares.
 DEFAULTS: dict[str, Any] = {"coding": False, "free": "off", "jev": True,
                             "council": "off", "wait": False, "flow": False,
-                            "manager": False, "timemachine": True, "effplus": False}
+                            "manager": False, "timemachine": True, "effplus": False,
+                            "strict": False}
 
 BOOL_MODES: tuple[str, ...] = ("coding", "jev", "wait", "flow", "manager", "timemachine",
-                               "effplus")
+                               "effplus", "strict")
 _LEVELS: dict[str, tuple[str, ...]] = {"free": FREE_LEVELS, "council": COUNCIL_LEVELS}
 _TRUE, _FALSE = ("on", "true", "1", "yes"), ("off", "false", "0", "no")
 
@@ -168,6 +169,7 @@ def current(session_id: str | None) -> dict[str, Any]:
         "manager": bool(record.get("manager", defaults["manager"])),
         "timemachine": bool(record.get("timemachine", defaults["timemachine"])),
         "effplus": bool(record.get("effplus", defaults["effplus"])),
+        "strict": bool(record.get("strict", defaults["strict"])),
     }
 
 
@@ -227,6 +229,22 @@ def set_manager(session_id: str, on: bool) -> None:
 
 def set_effplus(session_id: str, on: bool) -> None:
     _update(session_id, "effplus", bool(on))
+
+
+def set_strict(session_id: str, on: bool) -> None:
+    _update(session_id, "strict", bool(on))
+
+
+def strict_state(session_id: str | None) -> dict[str, Any]:
+    """Strict mode's bookkeeping: the anchor event it counts from and lines since."""
+    if not session_id:
+        return {}
+    value = (_load().get(session_id) or {}).get("strict_state")
+    return value if isinstance(value, dict) else {}
+
+
+def set_strict_state(session_id: str, state: dict[str, Any]) -> None:
+    _update(session_id, "strict_state", state)
 
 
 def set_timemachine(session_id: str, on: bool) -> None:
@@ -313,6 +331,8 @@ def active_summary(modes: dict[str, Any]) -> str:
         parts.append("manager")
     if modes.get("effplus"):
         parts.append("eff+")
+    if modes.get("strict"):
+        parts.append("strict")
     return ", ".join(parts)
 
 

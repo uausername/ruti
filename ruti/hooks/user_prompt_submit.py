@@ -188,7 +188,7 @@ def _build(prompt: str | None, cwd: str | None,
         line += (
             f"\nruti: the last `ruti route` recommended {outstanding['recommended']} for "
             f"{outstanding.get('kind') or 'this'} work and nothing has been delegated to "
-            "it since -- delegate, or say why you are writing it in-session instead."
+            "it since -- delegate, or record why you are writing it in-session: `ruti decline \"<reason>\"`."
         )
     elif guess is not None:
         hint = _route_hint(session_id, guess)
