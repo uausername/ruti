@@ -501,8 +501,9 @@ def _git_toplevel(cwd: str) -> str | None:
 def session_root(payload: dict[str, Any], meta: dict[str, Any]) -> str:
     """Where the continuation opens: the folder this session was started in. The handoff's
     own cwd is the shell's where `ruti flow handoff` ran, often a subfolder (repo/app).
-    The first transcript record with a cwd is the start folder; failing that, the git
-    toplevel; failing that, the old guess. Never raises."""
+    The first transcript record with a cwd is the start folder (else the handoff's cwd),
+    lifted to its git toplevel when there is one. Never raises."""
+    start = None
     try:
         with open(payload.get("transcript_path") or "", encoding="utf-8",
                   errors="replace") as handle:
@@ -511,11 +512,14 @@ def session_root(payload: dict[str, Any], meta: dict[str, Any]) -> str:
                     record = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(record, dict) and isinstance(record.get("cwd"), str)                         and record["cwd"]:
-                    return record["cwd"]
+                if isinstance(record, dict) and isinstance(record.get("cwd"), str) and record["cwd"]:
+                    start = record["cwd"]
+                    break
     except (OSError, TypeError, ValueError):
         pass
-    guess = meta.get("cwd") or payload.get("cwd")
+    # The repository's root even then: a session once opened in app/ by this very bug
+    # would otherwise hand every later hop on to app/ too.
+    guess = start or meta.get("cwd") or payload.get("cwd")
     if guess:
         top = _git_toplevel(str(guess))
         if top:
@@ -557,10 +561,12 @@ def stop(session_id: str, payload: dict[str, Any], *,
                             "in the session", session=session_id, handoff=str(path))
             except Exception:
                 pass
-        return {"systemMessage": f"ruti flow: chain limit ({MAX_HOPS} sessions) reached -- no "
-                                 "new session is opened and flow is now off in this session: "
-                                 f"carry on here (the handoff is at {path}); /clear and "
-                                 "`ruti mode flow on` start a new chain."}
+        msg = (f"ruti flow: chain limit ({MAX_HOPS} sessions) reached -- no new session is "
+               f"opened and flow is now off in this session: carry on here (the handoff is at "
+               f"{path}); /clear and `ruti mode flow on` start a new chain.")
+        # `block` hands the text to the model and keeps it working; the handoff is gone,
+        # so the next stop returns None and cannot loop.
+        return {"decision": "block", "reason": msg, "systemMessage": msg}
 
     # Marked before launching, not after: a launch that half-worked and a retry on the
     # next stop would put two sessions on the same task.
