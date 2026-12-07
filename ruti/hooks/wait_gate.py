@@ -1,4 +1,5 @@
-"""The PreToolUse, PostToolUse and Stop hook for wait mode, flow mode and the time machine.
+"""The PreToolUse, PostToolUse and Stop hook for wait mode, flow mode, strict delegation
+mode (`ruti.strict`) and the time machine.
 
 One module for both because both are registered on the same three events, and a second
 registration would be a second Python start on every tool call. See `ruti.wait` and
@@ -55,8 +56,9 @@ def handle(payload: dict) -> dict | None:
         return None
     active = modes.current(session_id)
     wait_on, flow_on = active.get("wait"), active.get("flow")
+    strict_on = active.get("strict")
     event = payload.get("hook_event_name")
-    if not (wait_on or flow_on):
+    if not (wait_on or flow_on or strict_on):
         if event == "PreToolUse" and active.get("timemachine"):
             return letter_for(payload)
         return None
@@ -74,9 +76,19 @@ def handle(payload: dict) -> dict | None:
             decided = flow.pre_tool_use(session_id, payload)
             if decided:
                 return decided
+        if strict_on:
+            from ruti import strict
+
+            decided = strict.pre_tool_use(session_id, payload)
+            if decided:
+                return decided
         return letter_for(payload) if active.get("timemachine") else None
 
     if event == "PostToolUse":
+        if strict_on:
+            from ruti import strict
+
+            strict.post_tool_use(session_id, payload)
         notes = []
         if wait_on:
             from ruti import quota, wait

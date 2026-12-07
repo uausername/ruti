@@ -214,6 +214,7 @@ def _outcome(entries: list[dict[str, Any]], index: int) -> dict[str, Any]:
       here *is* following it;
     * `instead` -- no delegation to the recommended alias, but delegations to others
       before the next ranking (`instead` lists them);
+    * `declined` -- nothing was delegated, and `ruti decline` recorded why;
     * `not_delegated` -- nothing was delegated before the next ranking.
 
     `route_compliance`, the prompt hook's reminder, `report --routes` and the status
@@ -238,13 +239,21 @@ def _outcome(entries: list[dict[str, Any]], index: int) -> dict[str, Any]:
                     else matches[0]["entry"], "attempts": len(ours) or 1, "instead": []}
 
     instead: list[dict[str, Any]] = []
+    declined: dict[str, Any] | None = None
     for entry in later:
         if entry.get("event") == "route":
             break
         if entry.get("event") == "delegation":
             instead.append(entry)
+        elif entry.get("event") == "decline":
+            declined = entry
     if not recommended or recommended.startswith("claude:"):
         return {"outcome": "in_session", "delegation": None, "instead": instead}
+    if declined is not None and not instead:
+        # `ruti decline "<why>"`: kept in the session on purpose, with the reason on
+        # record -- not a silent skip, so not counted as ignored.
+        return {"outcome": "declined", "delegation": None, "instead": [],
+                "reason": declined.get("reason")}
     return {"outcome": "instead" if instead else "not_delegated",
             "delegation": None, "instead": instead}
 
@@ -269,6 +278,7 @@ def route_compliance(events: list[dict[str, Any]]) -> dict[str, Any]:
         "followed": outcomes.count("followed"),
         "ignored": outcomes.count("instead") + outcomes.count("not_delegated"),
         "recommended_self": outcomes.count("in_session"),
+        "declined": outcomes.count("declined"),
     }
 
 
@@ -325,7 +335,7 @@ def session_jev_cost(session_id: str | None) -> float:
 def unfollowed_route(session_id: str | None) -> dict[str, Any] | None:
     """The latest ranking in this session that named a delegate and was not acted on."""
     route = last_route(session_id)
-    if not route or route["outcome"] in ("followed", "in_session"):
+    if not route or route["outcome"] in ("followed", "in_session", "declined"):
         return None
     # A delegation to the recommended alias still running is the route being followed:
     # its ledger line is only written when it ends, which can be fifteen minutes later.

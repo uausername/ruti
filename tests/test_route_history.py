@@ -61,7 +61,7 @@ def test_compliance_counts_are_the_history_counted(write):
     _route(write, "claude:self")
     _route(write, "ruti-router/laguna-s-2.1")
     assert ledger.route_compliance(ledger.read_events()) == {
-        "total": 4, "followed": 2, "ignored": 1, "recommended_self": 1,
+        "total": 4, "followed": 2, "ignored": 1, "recommended_self": 1, "declined": 0,
     }
 
 

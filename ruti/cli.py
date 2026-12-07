@@ -396,7 +396,8 @@ def report(days: float | None, routes: bool, limit: int, host: str | None, as_js
         ui.heading("Routing")
         ui.say(f"  {r['total']} ranking(s) requested: [ok]{r['followed']} followed[/ok], "
                f"{r['recommended_self']} kept on Claude (in session or a subagent), "
-               + (f"[warn]{r['ignored']} ignored[/warn]" if r["ignored"] else "0 ignored"))
+               + (f"[warn]{r['ignored']} ignored[/warn]" if r["ignored"] else "0 ignored")
+               + (f", {r['declined']} declined with a reason" if r.get("declined") else ""))
         if r["ignored"]:
             ui.say("  [muted]ignored means the ranking named a delegate and no delegation "
                    "to it followed in that session[/muted]")
@@ -1190,6 +1191,7 @@ def mode(ctx: click.Context, as_json: bool) -> None:
     ui.say(f"  manager: {'[ok]on[/ok]' if state['manager'] else '[muted]off[/muted]'}")
     ui.say(f"  timemachine: {'[ok]on[/ok]' if state['timemachine'] else '[muted]off[/muted]'}")
     ui.say(f"  eff+   : {'[ok]on[/ok]' if state['effplus'] else '[muted]off[/muted]'}")
+    ui.say(f"  strict : {'[ok]on[/ok]' if state['strict'] else '[muted]off[/muted]'}")
     summary = modes_mod.active_summary(state)
     if summary:
         ui.say(f"\n[muted]active: {summary}[/muted]")
@@ -1343,6 +1345,42 @@ def mode_timemachine(state: str) -> None:
     session_id = _session_or_die()
     modes_mod.set_timemachine(session_id, state == "on")
     ui.ok(f"time machine {state} -- see `ruti timemachine status` for this project")
+
+
+@mode.command("strict")
+@click.argument("state", type=click.Choice(["on", "off"]))
+@click.option("--session", "session_id", default=None,
+              help="Another session's id (an operator turning it on for a worker).")
+def mode_strict(state: str, session_id: str | None) -> None:
+    """Make `ruti route` binding. On: a code edit is refused while the last ranking's
+    delegate has not been used (delegate it, or `ruti decline "<why>"`), and after ~40
+    lines of code with no ranking (400 after one). Docs, config and task files do not
+    count."""
+    session_id = session_id or _session_or_die()
+    modes_mod.set_strict(session_id, state == "on")
+    ui.ok(f"strict delegation {state} for session {session_id}")
+
+
+@main.command("decline")
+@click.argument("reason")
+@click.option("--json", "as_json", is_flag=True)
+def decline(reason: str, as_json: bool) -> None:
+    """Keep the last ranking's work in this session, saying why. Recorded in the ledger
+    and counted apart from ignored rankings in `ruti report`; under strict mode it
+    lifts the edit gate until the next ranking."""
+    reason = reason.strip()
+    if len(reason) < 8:
+        ui.warn("say why in a few words -- a reason is what makes a decline different "
+               "from ignoring the ranking")
+        raise SystemExit(2)
+    route = ledger.last_route(ledger.current_session())
+    ledger.record("decline", reason=reason,
+                  recommended=(route or {}).get("recommended"))
+    if as_json:
+        ui.emit_json({"declined": True, "reason": reason,
+                      "recommended": (route or {}).get("recommended")})
+    else:
+        ui.ok(f"declined {(route or {}).get('recommended') or 'the last ranking'}: {reason}")
 
 
 @mode.command("jev")
