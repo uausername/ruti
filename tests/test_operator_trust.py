@@ -126,3 +126,21 @@ def test_settings_match_main_against_a_real_repo(tmp_path):
     git("commit", "-qam", "agent edit", cwd=r)
     ok, why = trust.settings_match_main(str(r), g)
     assert not ok and "branch changed" in why  # committed on the branch, clean tree
+
+
+def test_claude_runtime_lock_does_not_revoke_trust():
+    import subprocess as sp
+
+    def fake(status):
+        def git(path, *args):
+            if args[0] == "status":
+                return sp.CompletedProcess(args, 0, status, "")
+            if args[0] == "merge-base":
+                return sp.CompletedProcess(args, 0, "abc\n", "")
+            return sp.CompletedProcess(args, 0, "", "")
+        return git
+
+    lock = '?? .claude/scheduled_tasks.lock\n!! ".claude/other.lock"\n'
+    assert trust.settings_match_main("/x", fake(lock))[0] is True
+    both = lock + "!! .claude/settings.local.json\n"
+    assert trust.settings_match_main("/x", fake(both))[0] is False

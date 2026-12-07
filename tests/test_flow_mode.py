@@ -212,15 +212,34 @@ def test_without_windows_terminal_a_console_of_its_own(tools, monkeypatch):
     assert spawn.calls[0][0][0] == "C:/bin/pwsh.exe"
 
 
-def test_the_chain_stops_at_the_limit(tools):
+def test_the_chain_stops_at_the_limit_and_turns_flow_off(tools):
     on()
     modes.set_flow_state(SID, {"hop": flow.MAX_HOPS})
     path = flow.write_handoff(SID, "Goal: x", "C:/work")
     spawn = Spawn()
     result = flow.stop(SID, {}, spawn=spawn)
-    assert "chain limit" in result["systemMessage"] and str(path) in result["systemMessage"]
+    msg = result["systemMessage"]
+    assert "chain limit" in msg and str(path) in msg and "closes itself" not in msg
     assert not spawn.calls
-    assert modes.flow_state(SID)["launched"] is True
+    assert not modes.current(SID)["flow"]
+    assert not modes.flow_state(SID).get("launched")
+    assert flow.stop(SID, {}, spawn=spawn) is None  # no handoff any more: not stuck
+
+
+def test_the_continuation_opens_in_the_folder_the_session_started_in(tmp_path):
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text('{"type":"x"}\nnot json\n{"cwd":"C:/repo"}\n{"cwd":"C:/repo/app"}\n',
+                          encoding="utf-8")
+    assert flow.session_root({"transcript_path": str(transcript)}, {"cwd": "C:/repo/app"}) \
+        == "C:/repo"
+
+
+def test_without_a_transcript_the_root_is_the_old_guess(monkeypatch):
+    monkeypatch.setattr(flow, "_git_toplevel", lambda cwd: None)
+    assert flow.session_root({}, {"cwd": "C:/repo/app"}) == "C:/repo/app"
+    assert flow.session_root({"cwd": "C:/p"}, {}) == "C:/p"
+    monkeypatch.setattr(flow, "_git_toplevel", lambda cwd: "C:/repo")
+    assert flow.session_root({"transcript_path": "nope"}, {"cwd": "C:/repo/app"}) == "C:/repo"
 
 
 def test_a_failed_launch_says_how_to_go_on_by_hand(tools):
@@ -320,6 +339,7 @@ def test_a_wait_resume_wins_over_a_handoff(monkeypatch, tools):
 def test_flow_alone_goes_through_the_gate(tools, monkeypatch):
     spawned = Spawn()
     monkeypatch.setattr(flow.subprocess, "Popen", spawned)
+    monkeypatch.setattr(flow, "_git_toplevel", lambda cwd: None)  # run() goes through Popen
     on(65)
     result = wait_gate.handle({"session_id": SID, "hook_event_name": "PreToolUse",
                                **tool("Edit")})

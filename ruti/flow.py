@@ -488,6 +488,41 @@ def session_title(handoff_text: str, hop: int, *, custom: str | None = None,
     return base + suffix
 
 
+def _git_toplevel(cwd: str) -> str | None:
+    try:
+        done = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+                              capture_output=True, text=True, timeout=5)
+    except Exception:  # incl. a patched subprocess; never break the hook
+        return None
+    top = (done.stdout or "").strip()
+    return top if done.returncode == 0 and top else None
+
+
+def session_root(payload: dict[str, Any], meta: dict[str, Any]) -> str:
+    """Where the continuation opens: the folder this session was started in. The handoff's
+    own cwd is the shell's where `ruti flow handoff` ran, often a subfolder (repo/app).
+    The first transcript record with a cwd is the start folder; failing that, the git
+    toplevel; failing that, the old guess. Never raises."""
+    try:
+        with open(payload.get("transcript_path") or "", encoding="utf-8",
+                  errors="replace") as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and isinstance(record.get("cwd"), str)                         and record["cwd"]:
+                    return record["cwd"]
+    except (OSError, TypeError, ValueError):
+        pass
+    guess = meta.get("cwd") or payload.get("cwd")
+    if guess:
+        top = _git_toplevel(str(guess))
+        if top:
+            return top
+    return str(guess or os.getcwd())
+
+
 def stop(session_id: str, payload: dict[str, Any], *,
          spawn: Callable[..., Any] | None = None) -> dict[str, Any] | None:
     """Open the next session once a handoff exists. Never blocks the stop."""
@@ -507,15 +542,32 @@ def stop(session_id: str, payload: dict[str, Any], *,
     meta = meta if isinstance(meta, dict) else {}
     hop = int(meta.get("hop") or 1)
 
+    if hop > MAX_HOPS:
+        # Not marked launched: nothing was, and a "handed off, window closes itself" dead
+        # end would leave this session stuck behind flow's tool block. Flow goes off for
+        # it instead (which also drops the handoff), so it carries on where it is.
+        modes.set_flow(session_id, False)
+        from . import flow_harness
+
+        if flow_harness.under_harness():
+            try:
+                from .operator.waker import Waker
+
+                Waker().log("needs_admin", reason="flow chain limit reached; flow turned off "
+                            "in the session", session=session_id, handoff=str(path))
+            except Exception:
+                pass
+        return {"systemMessage": f"ruti flow: chain limit ({MAX_HOPS} sessions) reached -- no "
+                                 "new session is opened and flow is now off in this session: "
+                                 f"carry on here (the handoff is at {path}); /clear and "
+                                 "`ruti mode flow on` start a new chain."}
+
     # Marked before launching, not after: a launch that half-worked and a retry on the
     # next stop would put two sessions on the same task.
     busy = background_work(payload)
     modes.set_flow_state(session_id, {**state, "launched": True, "busy": busy})
-    if hop > MAX_HOPS:
-        return {"systemMessage": f"ruti flow: chain limit ({MAX_HOPS} sessions) reached -- "
-                                 f"not opening another. The handoff is at {path}."}
 
-    cwd = str(meta.get("cwd") or payload.get("cwd") or os.getcwd())
+    cwd = session_root(payload, meta)
     # The one place the next session's seat is chosen without asking: a handoff is the
     # clearest description of the work there will be, and a new session is the one
     # moment a model switch is free. Anything that goes wrong -- mode off, no
