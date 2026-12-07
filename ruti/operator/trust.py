@@ -18,7 +18,8 @@ tools) and ``.mcp.json`` without asking. In an agent worktree (``.ruti/*/worktre
 agents write those files, so such a folder is trusted only while its branch has not
 touched ``.claude/`` or ``.mcp.json``: the files equal those at the point where the branch
 left ``origin/main`` (``git merge-base``), with no uncommitted edits and no untracked or
-ignored extras such as ``settings.local.json``. Comparing with ``origin/main`` itself
+ignored extras such as ``settings.local.json`` (Claude Code's own runtime files, like
+``.claude/scheduled_tasks.lock``, do not count). Comparing with ``origin/main`` itself
 flagged every branch that was merely older than main. One whose branch did change them
 loses its trust: Claude then asks again, and the waker reports it in ``needs_admin``.
 """
@@ -39,7 +40,14 @@ from .gc import Git, to_windows
 DEFAULT_ROOTS = ("/mnt/c/mycode",)
 CONFIG_PATHS = (".claude", ".mcp.json")
 MAIN = "origin/main"
+# Files Claude Code itself creates under .claude/; they are not the agent's edits.
+RUNTIME_FILES = (".claude/scheduled_tasks.lock",)
 _AGENT_WT = re.compile(r"/\.ruti/[^/]+/worktrees/[^/]+$")
+
+
+def _is_runtime(line: str) -> bool:
+    path = line[3:].strip().strip('"').replace("\\", "/")
+    return path in RUNTIME_FILES or (path.startswith(".claude/") and path.endswith(".lock"))
 
 
 def is_agent_worktree(folder: str) -> bool:
@@ -60,8 +68,9 @@ def settings_match_main(folder: str, git: Git | None = None) -> tuple[bool | Non
         return None, f"git could not run: {exc!r}"[:160]
     if st.returncode:
         return None, "git status failed: " + (st.stderr or "").strip()[:120]
-    if st.stdout.strip():
-        return False, "changed/untracked: " + " ".join(l[3:] for l in st.stdout.splitlines())[:200]
+    lines = [l for l in st.stdout.splitlines() if l.strip() and not _is_runtime(l)]
+    if lines:
+        return False, "changed/untracked: " + " ".join(l[3:] for l in lines)[:200]
     try:
         mb = git(folder, "merge-base", "HEAD", MAIN)
         base = (mb.stdout or "").strip()
