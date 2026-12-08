@@ -418,9 +418,23 @@ class Project:
         if not (self.tasks_path and self.tasks_path.exists()):
             return {}, [], [], []
         import yaml
-        doc = yaml.safe_load(self.tasks_path.read_text(encoding="utf-8")) or {}
-        by_id = {n["id"]: n for n in (doc.get("nodes") or [])
-                 if isinstance(n, dict) and isinstance(n.get("id"), str)}
+        if self.tasks_path.is_dir():
+            by_id = {}
+            loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+            for directory in (self.tasks_path, self.tasks_path / "archive"):
+                for path in sorted(directory.glob("*.yaml")):
+                    try:
+                        if not path.is_file():
+                            continue
+                        node = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)
+                    except (OSError, ValueError, yaml.YAMLError):
+                        continue  # an unreadable node should not silence the whole brief
+                    if isinstance(node, dict) and isinstance(node.get("id"), str):
+                        by_id[node["id"]] = node
+        else:
+            doc = yaml.safe_load(self.tasks_path.read_text(encoding="utf-8")) or {}
+            by_id = {n["id"]: n for n in (doc.get("nodes") or [])
+                     if isinstance(n, dict) and isinstance(n.get("id"), str)}
         return (by_id, *builtin_front(by_id))
 
 
@@ -697,19 +711,37 @@ def _bookkeeping(files: list[str]) -> list[str]:
     evidence says nothing about where code breaks."""
     p = project()
     skip = {LETTERS_REL}
+    task_dirs = set()
     if p.tasks_path:
         try:
-            skip.add(p.tasks_path.relative_to(p.root).as_posix())
+            rel = p.tasks_path.relative_to(p.root)
         except ValueError:
             pass
-    return [f for f in files if f not in skip]
+        else:
+            skip.add(rel.as_posix())
+            if p.tasks_path.is_dir():
+                task_dirs = {rel.as_posix(), (rel / "archive").as_posix()}
+    return [f for f in files if f not in skip
+            and not (f.endswith(".yaml") and f.rpartition("/")[0] in task_dirs)]
 
 
 # ---------------------------------------------------------------- conditions
 
 def _node_last_date(node: dict, today: dt.date) -> dt.date | None:
-    """The newest date in `notes`. Future dates ("close by 2026-11-01") and impossible
-    ones (2026-02-30) do not count — they would hide an old claim."""
+    """Use the recorded claim date, or the newest valid, non-future date in legacy notes."""
+    claim = node.get("claim")
+    if isinstance(claim, dict):
+        value = claim.get("date")
+        if isinstance(value, dt.datetime):
+            return value.date()
+        if isinstance(value, dt.date):
+            return value
+        if isinstance(value, str):
+            try:
+                return dt.date.fromisoformat(value.strip())
+            except ValueError:
+                pass
+
     dates = []
     for x in DATE_RE.findall(str(node.get("notes") or "")):
         try:
@@ -722,8 +754,7 @@ def _node_last_date(node: dict, today: dt.date) -> dt.date | None:
 
 
 def stale_claims(claimed: list[dict], today: dt.date, now: dt.datetime | None = None) -> list[str]:
-    """Claims older than 24 hours. `notes` carry dates, not times, so a mark is taken
-    at the END of its day: a claim made late yesterday is not called stale this morning."""
+    """Claims older than 24 hours, measured from the end of the recorded day."""
     now = now or dt.datetime.combine(today, dt.time.max)
     out = []
     for n in claimed:
