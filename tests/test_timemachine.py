@@ -6,6 +6,7 @@ answers come from git history and the working tree, never from ruti's own state.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import shlex
@@ -173,6 +174,21 @@ def test_expedition_sorts_fixes_since_the_marker(repo):
     assert "  - id: parity" in (repo.root / "docs/future-letters.yaml").read_text(encoding="utf-8")
 
 
+def test_expedition_excludes_task_directory_nodes_from_fix_evidence(repo):
+    letters = repo.root / tm.LETTERS_REL
+    repo.commit("chore: configure task directory", {
+        tm.LETTERS_REL: letters.read_text(encoding="utf-8").replace("docs/tasks.yaml", "docs/tasks"),
+    })
+    repo.commit("fix: close graph nodes (#10)", {
+        "docs/tasks/node.yaml": "id: node\nstatus: open\n",
+        "docs/tasks/archive/closed.yaml": "id: closed\nstatus: done\n",
+    })
+    repo.commit("fix: fix graph documentation (#11)", {"docs/tasks/README.md": "Help\n"})
+    tm.project(repo.root)
+    report = tm.expedition(tm.load_letters())
+    assert [item["pr"] for item in report["new"]] == [11]
+
+
 # ---------------------------------------------------------------- hooks
 
 
@@ -183,6 +199,46 @@ def test_session_start_brings_the_brief(repo):
     assert "since the last session" in user
     assert "parity" in model                      # a letter for the node in the queue
     assert "cors-open ⇐ set-origins" in model      # a ticking bomb
+
+
+def test_brief_reads_task_directory_without_a_graph_module(repo):
+    today = dt.date.today()
+    claimed_on = today - dt.timedelta(days=3)
+    letters = (repo.root / tm.LETTERS_REL).read_text(encoding="utf-8")
+    repo.commit("chore: move graph to a task directory", {
+        tm.LETTERS_REL: letters.replace("docs/tasks.yaml", "docs/tasks") + """\
+  - id: stale
+    title: Stale claims
+    class: process
+    severity: high
+    warning: Finish old work first.
+    precaution: Close or release the claim.
+    evidence: [{pr: 3, date: 2026-09-03}]
+    guard: prose
+    when: claim-older-than-24h
+""",
+        "docs/tasks/refactor-reducer.yaml": """\
+id: refactor-reducer
+owner: claude
+status: open
+blocked_by: [set-origins]
+touches: [src/reducer.py]
+""",
+        "docs/tasks/archive/set-origins.yaml": "id: set-origins\nstatus: done\n",
+        "docs/tasks/take-stock.yaml": f"""\
+id: take-stock
+status: in_progress
+claim: {{date: {claimed_on}, by: agent}}
+notes: '{today}: review'
+""",
+        "docs/tasks/broken.yaml": "id: [",
+    })
+    result = CliRunner().invoke(cli, ["timemachine", "--root", str(repo.root), "brief"], input="{}")
+    assert result.exit_code == 0, result.exception
+    assert result.output, "brief returned no context for a task directory"
+    context = json.loads(result.output)["hookSpecificOutput"]["additionalContext"]
+    assert "for node refactor-reducer" in context  # the archived blocker is resolved
+    assert f"take-stock (last mark {claimed_on})" in context
 
 
 def test_a_project_without_letters_gets_nothing(tmp_path):
@@ -290,12 +346,16 @@ def test_touches_overlap_is_segment_wise(touch, glob, hit):
 
 
 def test_a_claim_is_stale_after_24_hours_not_after_midnight():
-    import datetime as dt
-    node = {"id": "n", "status": "in_progress", "notes": "2026-10-12: claim"}
+    node = {"id": "n", "status": "in_progress", "notes": "2026-10-01: start. 2026-10-12: claim"}
     morning_after = dt.datetime(2026, 10, 13, 9, 0)
     assert tm.stale_claims([node], morning_after.date(), morning_after) == []
     two_days_on = dt.datetime(2026, 10, 14, 9, 0)
-    assert tm.stale_claims([node], two_days_on.date(), two_days_on)
+    assert tm.stale_claims([node], two_days_on.date(), two_days_on) == ["n (last mark 2026-10-12)"]
+
+
+def test_stale_claims_accepts_a_quoted_claim_date_without_notes():
+    node = {"id": "n", "status": "in_progress", "claim": {"date": "2026-10-12", "by": "agent"}}
+    assert tm.stale_claims([node], dt.date(2026, 10, 14)) == ["n (last mark 2026-10-12)"]
 
 
 def test_a_bash_append_to_a_letters_file_gets_its_letter(repo):
