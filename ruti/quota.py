@@ -422,6 +422,41 @@ def _stale(new: Any, old: Any) -> bool:
     return abs(new_reset - old_reset) <= 60 and new_used < old_used
 
 
+# A window reset early (the founder's limits reset) keeps its `resets_at` and its usage
+# drops to near zero -- which `_stale` alone reads as an old view and throws away, so the
+# old 95% stuck until `ruti quota reset` (live 2026-12-09). A drop this large is not the
+# saw-tooth of two sessions a few points apart: it is taken as a reset, and for a while
+# after it a jump back up by as much is the other sessions' pre-reset view, not usage.
+EARLY_RESET_DROP = 25.0
+EARLY_RESET_GUARD = 6 * 3600
+
+
+def _early_reset(new: Any, old: Any) -> bool:
+    """`new` is the same window as `old`, with usage fallen by an early-reset's worth."""
+    if not isinstance(new, dict) or not isinstance(old, dict):
+        return False
+    try:
+        same = abs(float(new["resets_at"]) - float(old["resets_at"])) <= 60
+        return same and float(old["used_percentage"]) - float(new["used_percentage"]) >= EARLY_RESET_DROP
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _pre_reset_view(new: Any, old: Any, marker: Any, now: float) -> bool:
+    """`new` jumps back up to what the window showed before an early reset recorded in
+    `marker` -- a session that has not had an API response since."""
+    if not isinstance(marker, dict) or not isinstance(new, dict) or not isinstance(old, dict):
+        return False
+    try:
+        if now - float(marker["at"]) > EARLY_RESET_GUARD:
+            return False
+        if abs(float(new["resets_at"]) - float(marker["resets_at"])) > 60:
+            return False
+        return float(new["used_percentage"]) - float(old["used_percentage"]) >= EARLY_RESET_DROP
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def capture(payload: dict[str, Any]) -> Quota:
     """Persist a status-line payload, appending to the burn-rate history."""
     limits = payload.get("rate_limits") or {}
@@ -445,10 +480,16 @@ def capture(payload: dict[str, Any]) -> Quota:
     # every few seconds, the history filled with the saw-tooth, and the burn rate --
     # read as "it went down, so a reset" -- vanished. Usage never falls inside a window,
     # so a lower or older reading of a window already recorded is someone's stale view.
-    if _stale(five_new, previous.get("five_hour")):
-        five_new = None
-    if _stale(seven_new, previous.get("seven_day")):
-        seven_new = None
+    markers = {name: previous.get(f"{name}_early_reset") for name in ("five_hour", "seven_day")}
+    taken: dict[str, Any] = {"five_hour": five_new, "seven_day": seven_new}
+    for name, reading in taken.items():
+        old = previous.get(name)
+        if _early_reset(reading, old):
+            markers[name] = {"resets_at": old["resets_at"], "from": old["used_percentage"],
+                             "at": now}
+        elif _stale(reading, old) or _pre_reset_view(reading, old, markers[name], now):
+            taken[name] = None
+    five_new, seven_new = taken["five_hour"], taken["seven_day"]
     if not five_new and not seven_new:
         return load()
 
@@ -488,6 +529,9 @@ def capture(payload: dict[str, Any]) -> Quota:
         "cwd": payload.get("cwd"),
         "history": [list(entry) for entry in history],
     }
+    for name, marker in markers.items():
+        if isinstance(marker, dict) and now - float(marker.get("at") or 0) <= EARLY_RESET_GUARD:
+            record[f"{name}_early_reset"] = marker
     write_json(QUOTA_FILE, record)
     return load()
 

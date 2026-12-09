@@ -981,8 +981,9 @@ def quota_reset(which: str) -> None:
     """Forget a window's stored reading, e.g. after the weekly limit was reset early.
 
     ruti ignores a lower reading of a window it already holds, since usage never falls
-    inside one; a window reset early keeps its end time and so looks like that. The next
-    status-line repaint (after your next message) is then taken as it is."""
+    inside one. A drop of 25 points or more is taken as an early reset by itself; a
+    smaller one needs this. The next status-line repaint (after your next message) is
+    then taken as it is."""
     names = {"week": ("seven_day",), "five-hour": ("five_hour",),
              "all": ("five_hour", "seven_day")}[which]
     dropped = quota.forget(*names)
