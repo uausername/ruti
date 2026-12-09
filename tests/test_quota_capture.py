@@ -95,15 +95,43 @@ def test_a_reading_of_an_older_window_is_dropped():
     assert quota.capture(old).five_hour.used_percentage == 10.0
 
 
-def test_a_window_reset_early_is_refused_until_it_is_forgotten():
+def _week(used, resets, five=20):
+    return {"rate_limits": {"five_hour": {"used_percentage": five, "resets_at": time.time() + 3600},
+                            "seven_day": {"used_percentage": used, "resets_at": resets}}}
+
+
+def test_a_window_reset_early_is_taken_at_once():
+    # Live 2026-12-09: the weekly limit was reset early -- same end time, usage back
+    # near zero -- and the old 95% stuck, holding every session in ORANGE.
     resets = time.time() + 86400
-    quota.capture({"rate_limits": {"five_hour": {"used_percentage": 20, "resets_at": time.time() + 3600},
-                                   "seven_day": {"used_percentage": 94, "resets_at": resets}}})
-    # The weekly limit was reset early: same end time, usage back near zero.
-    after = {"rate_limits": {"five_hour": {"used_percentage": 21, "resets_at": time.time() + 3600},
-                             "seven_day": {"used_percentage": 1, "resets_at": resets}}}
-    assert quota.capture(after).seven_day.used_percentage == 94
+    quota.capture(_week(95, resets))
+    assert quota.capture(_week(9, resets, five=21)).seven_day.used_percentage == 9
+
+
+def test_after_an_early_reset_a_pre_reset_view_is_refused_and_real_use_kept():
+    resets = time.time() + 86400
+    quota.capture(_week(95, resets))
+    quota.capture(_week(9, resets, five=21))
+    # Another session that has not had an API response since still shows 95.
+    assert quota.capture(_week(95, resets, five=22)).seven_day.used_percentage == 9
+    assert quota.capture(_week(8, resets, five=22)).seven_day.used_percentage == 9
+    assert quota.capture(_week(11, resets, five=23)).seven_day.used_percentage == 11
+
+
+def test_the_guard_expires(monkeypatch):
+    resets = time.time() + 86400
+    clock = [time.time()]
+    monkeypatch.setattr(quota.time, "time", lambda: clock[0])
+    quota.capture(_week(95, resets))
+    quota.capture(_week(9, resets))
+    clock[0] += quota.EARLY_RESET_GUARD + 60
+    assert quota.capture(_week(40, resets)).seven_day.used_percentage == 40
+    assert "seven_day_early_reset" not in quota.read_json(quota.QUOTA_FILE)
+
+
+def test_forget_still_clears_a_window():
+    resets = time.time() + 86400
+    quota.capture(_week(94, resets))
     assert quota.forget("seven_day") == ["seven_day"]
     assert quota.forget("seven_day") == []
     assert quota.load().seven_day is None and quota.load().five_hour is not None
-    assert quota.capture(after).seven_day.used_percentage == 1
