@@ -144,3 +144,34 @@ def test_claude_runtime_lock_does_not_revoke_trust():
     assert trust.settings_match_main("/x", fake(lock))[0] is True
     both = lock + "!! .claude/settings.local.json\n"
     assert trust.settings_match_main("/x", fake(both))[0] is False
+
+
+def _scripted(merge_base_rc, diff_rcs):
+    import subprocess as sp
+    diffs = list(diff_rcs)
+
+    def git(path, *args):
+        if args[0] == "status":
+            return sp.CompletedProcess(args, 0, "", "")
+        if args[0] == "merge-base":
+            out = "abc\n" if merge_base_rc == 0 else ""
+            return sp.CompletedProcess(args, merge_base_rc, out, "")
+        return sp.CompletedProcess(args, diffs.pop(0) if diffs else 0, "", "")
+    return git
+
+
+def test_no_merge_base_is_a_failed_check_not_a_revoke():
+    # Live 2026-12-09: the master's own folder lost trust for five minutes on this.
+    good, why = trust.settings_match_main("/x", _scripted(1, []), sleep=lambda s: None)
+    assert good is None and "no merge-base" in why
+
+
+def test_a_changed_verdict_that_does_not_repeat_is_unknown():
+    slept = []
+    good, why = trust.settings_match_main("/x", _scripted(0, [1, 0]), sleep=slept.append)
+    assert good is None and "did not repeat" in why and slept == [trust.RECHECK_DELAY]
+
+
+def test_a_changed_verdict_that_repeats_revokes():
+    good, why = trust.settings_match_main("/x", _scripted(0, [1, 1]), sleep=lambda s: None)
+    assert good is False and "branch changed" in why
