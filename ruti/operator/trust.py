@@ -54,14 +54,40 @@ def is_agent_worktree(folder: str) -> bool:
     return bool(_AGENT_WT.search(str(folder).replace("\\", "/").rstrip("/")))
 
 
-def settings_match_main(folder: str, git: Git | None = None) -> tuple[bool | None, str]:
+# How long to wait before asking git again when its history walk says the branch
+# changed the settings: a verdict that does not repeat was git's, not the branch's.
+RECHECK_DELAY = 3.0
+
+
+def settings_match_main(folder: str, git: Git | None = None,
+                        sleep: Callable[[float], None] | None = None) -> tuple[bool | None, str]:
     """Whether the folder's Claude settings are main's, untouched by its branch.
 
     None means git could not answer (on 2026-11-23 WSL ran out of memory and git timed
     out on its vsock): that says nothing about the settings, so the caller must neither
     trust nor revoke -- revoking then left the master on the trust screen for an hour.
+
+    The history half (merge-base, diff against it) is asked twice before it revokes:
+    on 2026-12-08/09 it said "no merge-base" for the master's and ordinary Codex
+    branches, and "changed Claude settings" for branches that had not touched them,
+    each gone by the next sweep five minutes later with no git activity in between.
+    "No merge-base" is never taken as an answer -- every agent worktree is cut from
+    main -- and a "changed" that does not repeat is a failed check, not a verdict.
     """
     git = git or Git.auto(folder)
+    good, why = _settings_match_main(folder, git)
+    if good is False and why.startswith(_HISTORY):
+        (sleep or __import__("time").sleep)(RECHECK_DELAY)
+        again, why2 = _settings_match_main(folder, git)
+        if again is not False:
+            return None, f"history check did not repeat ({why}; then: {why2})"[:200]
+    return good, why
+
+
+_HISTORY = "the branch changed Claude settings"
+
+
+def _settings_match_main(folder: str, git: Git) -> tuple[bool | None, str]:
     try:
         st = git(folder, "status", "--porcelain", "--ignored", "--", *CONFIG_PATHS)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -75,7 +101,8 @@ def settings_match_main(folder: str, git: Git | None = None) -> tuple[bool | Non
         mb = git(folder, "merge-base", "HEAD", MAIN)
         base = (mb.stdout or "").strip()
         if mb.returncode == 1 and not base:
-            return False, "no merge-base with " + MAIN  # unrelated history: a real answer
+            # Every agent worktree is cut from main: seen only as a passing git failure.
+            return None, "no merge-base with " + MAIN + " (taken as a failed check)"
         if mb.returncode or not base:
             return None, "git merge-base failed: " + (mb.stderr or "").strip()[:120]
         d = git(folder, "diff", "--quiet", base, "--", *CONFIG_PATHS)
