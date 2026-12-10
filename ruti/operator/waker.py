@@ -420,6 +420,12 @@ class Waker:
                     Watch(self._dir() / "health.json", self.log).tick()
                 except Exception as exc:  # noqa: BLE001
                     self.log("error", error=f"login watch failed: {exc!r}")
+                try:  # a master or Admin lost with the machine (reboot) is brought back
+                    from .sentinel import Sentinel
+
+                    Sentinel(self).tick()
+                except Exception as exc:  # noqa: BLE001
+                    self.log("error", error=f"sentinel failed: {exc!r}")
                 try:
                     changed = trust_mod.sweep()  # agent worktrees never stop on the trust screen
                     now_refused = sorted(changed.pop("refused", []))
