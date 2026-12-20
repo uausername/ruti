@@ -61,9 +61,10 @@ def test_gate_claude_spent():
 
 
 def test_gate_parallel_limit():
-    assert quota.gate(now=NOW, claude={}, codex={}, live_codex=3)["ok"]
-    assert not quota.gate(now=NOW, claude={}, codex={}, live_codex=4)["ok"]
-    assert not quota.gate(now=NOW, claude={}, codex={}, live_codex=2, max_parallel=2)["ok"]
+    fresh = {"captured_at_epoch": NOW - 60, "five_hour": {"used_percentage": 10, "resets_at": NOW + 99}}
+    assert quota.gate(now=NOW, claude={}, codex=fresh, live_codex=3)["ok"]
+    assert not quota.gate(now=NOW, claude={}, codex=fresh, live_codex=4)["ok"]
+    assert not quota.gate(now=NOW, claude={}, codex=fresh, live_codex=2, max_parallel=2)["ok"]
 
 
 def test_live_codex_count():
@@ -71,3 +72,32 @@ def test_live_codex_count():
                           {"agent": "Claude Code", "state": "idle"}, {"agent": "Codex", "state": "closed"}]}
     assert quota.live_codex_count(lambda argv: json.dumps(rows)) == 2
     assert quota.live_codex_count(lambda argv: "nope") is None
+
+
+STALE_85 = {"captured_at_epoch": NOW - 4 * 86400,
+            "seven_day": {"used_percentage": 85, "resets_at": NOW + 86400}}
+
+
+def test_stale_reading_lets_a_probe_through():
+    g = quota.gate(now=NOW, claude={}, codex=STALE_85, live_codex=0)
+    assert g["ok"] and g["probe"]
+    assert quota.gate(now=NOW, claude={}, codex=STALE_85, live_codex=1)["ok"]
+    g = quota.gate(now=NOW, claude={}, codex=STALE_85, live_codex=2)
+    assert not g["ok"] and "probe" in g["reasons"][0] and "4d 0h" in g["reasons"][0]
+
+
+def test_no_reading_needs_a_known_worker_count():
+    assert not quota.gate(now=NOW, claude={}, codex={}, live_codex=None)["ok"]
+    g = quota.gate(now=NOW, claude={}, codex={}, live_codex=0)
+    assert g["ok"] and g["probe"]
+
+
+def test_fresh_reading_at_limit_still_blocks():
+    codex = {**STALE_85, "captured_at_epoch": NOW - 60}
+    g = quota.gate(now=NOW, claude={}, codex=codex, live_codex=0)
+    assert not g["ok"] and "Codex quota" in g["reasons"][0] and not g["probe"]
+
+
+def test_summary_marks_stale_reading_unknown_and_unblocked():
+    c = quota.summary(NOW, claude={}, codex=STALE_85)["codex"]
+    assert c["unknown"] and c["blocked_until"] is None
