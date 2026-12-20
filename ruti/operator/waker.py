@@ -46,8 +46,14 @@ FRESH_S = 1800
 TRUST_MARK = "trust this folder"
 
 
+# `harness new` starts Claude and waits for it to come up; under memory pressure that has
+# taken longer than a minute (26.11, 05.12: TimeoutExpired, the master not reopened).
+HARNESS_NEW_TIMEOUT = 180
+
+
 def _run(argv: list[str]) -> str:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=60).stdout
+    timeout = HARNESS_NEW_TIMEOUT if argv[:2] == ["harness", "new"] else 60
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout).stdout
 
 
 def state_dir() -> Path:

@@ -19,9 +19,10 @@ from __future__ import annotations
 import json
 import sys
 import time
+from datetime import datetime
 from typing import Any
 
-from . import context_watch, manager, quota
+from . import config, context_watch, manager, quota
 from .config import LMSTUDIO_BASE, PROXY_BASE, STATE_ROOT, read_json, write_json
 
 FACTS_FILE = STATE_ROOT / "facts.json"
@@ -206,6 +207,57 @@ def _visible_lines(payload: dict[str, Any]) -> int:
         return 3
 
 
+CODEX_CACHE_S = 120
+
+
+def codex_text(reading: dict, now: float) -> str | None:
+    """`cx 81%/5h 85%/7d ⛔ till Mon 17:52` -- the account's Codex windows and the guard.
+
+    16.12, Administrator: the Codex limit was visible only through `ruti operator quota`.
+    The guard's own thresholds decide the stop sign; a reading too old to trust says so
+    instead, since the guard then lets a probe of at most two workers through.
+    """
+    from .operator import quota as oq
+
+    if not reading:
+        return None
+    if oq.codex_unknown(reading, now):
+        age = now - float(reading.get("captured_at_epoch") or now)
+        return f"cx ?{quota.format_left(age)} old: probe <={oq.PROBE_PARALLEL}"
+    parts = []
+    for key, label in (("five_hour", "5h"), ("seven_day", "7d")):
+        w = reading.get(key) or {}
+        try:
+            used, reset = float(w.get("used_percentage")), float(w.get("resets_at"))
+        except (TypeError, ValueError):
+            continue
+        parts.append(f"{label} reset" if reset <= now else f"{used:.0f}%/{label}")
+    if not parts:
+        return None
+    text = "cx " + " ".join(parts)
+    until = oq.block(reading, oq.CODEX_LIMITS, now)
+    if until:
+        text += " ⛔ till " + datetime.fromtimestamp(until).astimezone().strftime("%a %H:%M")
+    return text
+
+
+def codex_segment(now: float | None = None) -> str | None:
+    """`codex_text`, cached for two minutes: finding the reading walks the rollouts."""
+    now = time.time() if now is None else now
+    cache = config.STATE_ROOT / "codex-status.json"
+    cached = config.read_json(cache, default=None)
+    if isinstance(cached, dict) and now - float(cached.get("at") or 0) < CODEX_CACHE_S:
+        text = cached.get("text")
+    else:
+        from .operator import quota as oq
+
+        text = codex_text(oq.codex_reading(now=now), now)
+        config.write_json(cache, {"at": now, "text": text})
+    if not text:
+        return None
+    return _colour(text, "31" if "⛔" in text else "90" if "?" in text else "37")
+
+
 def render(payload: dict[str, Any], snapshot: quota.Quota) -> str:
     segments: list[str] = []
     binding = snapshot.seven_day_binding
@@ -267,6 +319,13 @@ def render(payload: dict[str, Any], snapshot: quota.Quota) -> str:
             window = (_colour(text, BAND_COLOUR.get(snapshot.band, "37"))
                       if binding else text)
             segments.append(f"{window} {arrow}" if arrow else window)
+
+    try:
+        codex = codex_segment()
+        if codex:
+            segments.append(codex)
+    except Exception:
+        pass
 
     model = (payload.get("model") or {}).get("display_name")
     effort = (payload.get("effort") or {}).get("level")

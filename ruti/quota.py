@@ -20,9 +20,11 @@ Two things make this more than a percentage lookup:
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from .config import QUOTA_FILE, read_json, write_json
@@ -330,7 +332,9 @@ class Quota:
         `summary()`: a number that changed nothing is not worth a sentence."""
         if self.five_hour is None or self.seven_day is None:
             return False
-        return self.band != self._base_band
+        band = self.band
+        # UNKNOWN comes from the reading's age, not from the week: `UNKNOWN(7d)` blamed it.
+        return band != UNKNOWN and band != self._base_band
 
     @property
     def policy(self) -> dict[str, Any]:
@@ -396,6 +400,9 @@ def load() -> Quota:
                      data.get("model") or "", data.get("effort") or "")
     data = read_json(QUOTA_FILE, default=None)
     if not isinstance(data, dict):
+        data = {}
+    data = _with_fresher_foreign(data)
+    if not data:
         return Quota(None, None, 0.0)
     return Quota(
         five_hour=_window(data.get("five_hour")),
@@ -405,6 +412,45 @@ def load() -> Quota:
         effort=data.get("effort") or "",
         history=tuple((float(t), float(v)) for t, v in (data.get("history") or [])),
     )
+
+
+# The status line writes quota.json only where a Claude session renders. Under WSL the
+# Windows sessions spend the same subscription, so their reading is just as true -- and
+# when the WSL file has frozen it is the better one. 20.12: the WSL master read its own
+# six-hour-old file as UNKNOWN ("assume ORANGE") and held back a merge, while the Windows
+# file (what `ruti operator quota` reads) had a live reading. None = discover; tests set [].
+FOREIGN_QUOTA_FILES: list[Path] | None = None
+
+
+def _foreign_files() -> list[Path]:
+    if FOREIGN_QUOTA_FILES is not None:
+        return list(FOREIGN_QUOTA_FILES)
+    if os.name == "nt":
+        return []
+    return sorted(Path("/mnt/c/Users").glob("*/AppData/Local/ruti/quota.json"))
+
+
+def _with_fresher_foreign(data: dict) -> dict:
+    """``data`` with its windows replaced by a fresher reading from another quota.json.
+
+    Only the windows, their capture time and history travel; model and effort describe
+    the session that wrote the file, so they stay this machine's own.
+    """
+    best = data
+    for path in _foreign_files():
+        other = read_json(path, default=None)
+        if not isinstance(other, dict):
+            continue
+        try:
+            fresher = float(other.get("captured_at_epoch") or 0) > float(best.get("captured_at_epoch") or 0)
+        except (TypeError, ValueError):
+            continue
+        if fresher:
+            best = other
+    if best is data:
+        return data
+    keys = ("five_hour", "seven_day", "captured_at_epoch", "history")
+    return {**{k: v for k, v in data.items() if k not in keys}, **{k: best.get(k) for k in keys}}
 
 
 def _stale(new: Any, old: Any) -> bool:

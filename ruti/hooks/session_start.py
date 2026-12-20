@@ -13,6 +13,7 @@ banner nobody reads.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
@@ -126,6 +127,31 @@ def _within(fn, payload: dict, seconds: float):
     return box[0] if box else None
 
 
+def twin_sessions(cwd: str, cwds=None) -> str | None:
+    """A warning when another Claude session already runs in this folder (Linux/WSL only).
+
+    14.12: two sessions of one Administrator conversation -- one in Harness, one from a
+    manual `claude --continue` -- both wrote the same transcript, both scheduled checks and
+    both messaged the master. Counting `claude` processes by working directory catches the
+    second one at its start: this session's own process is one, anything past it is a twin.
+    """
+    if not cwd:
+        return None
+    if cwds is None:
+        if not os.path.isdir("/proc"):
+            return None
+        from ruti.operator.sentinel import claude_cwds
+
+        cwds = claude_cwds()
+    key = cwd.rstrip("/")
+    same = sum(1 for c in cwds if c.rstrip("/") == key)
+    if same < 2:
+        return None
+    return (f"ruti: в этой папке уже работает другая сессия Claude ({same - 1} кроме этой). "
+            "Если это та же переписка, обе пишут в один журнал и дублируют проверки и сообщения. "
+            "Скажи пользователю и не ставь проверок и не пиши другим сессиям, пока лишняя не закрыта.")
+
+
 def main() -> int:
     started = time.monotonic()
     payload: dict = {}
@@ -157,6 +183,13 @@ def main() -> int:
         report = build_report()
         if report:
             parts.append(report)
+    except Exception:
+        pass
+
+    try:
+        twin = twin_sessions(str(payload.get("cwd") or os.getcwd()))
+        if twin:
+            parts.append((twin, twin))
     except Exception:
         pass
 
