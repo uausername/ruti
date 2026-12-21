@@ -129,3 +129,17 @@ def test_silent_admin_in_tmux_is_poked_once_an_hour(tmp_path, monkeypatch):
     clock.t += 600
     s.tick()
     assert len(pasted) == 1
+
+
+def test_admin_absence_from_before_a_wsl_restart_does_not_count(tmp_path):
+    w, s, state, clock, calls = setup(tmp_path)
+    s.admin = tmp_path / "haccp-admin"
+    s.admin.mkdir()
+    s.tick()  # absent, mark set in boot b1
+    clock.t += 3 * ADMIN_ABSENT_S
+    s.boot = lambda: "b2"  # WSL restarted; harnessd is still restoring the Admin
+    s.tick()
+    assert not [c for c in calls if c[:2] == ["harness", "new"]]
+    clock.t += ADMIN_ABSENT_S
+    s.tick()  # still gone ten minutes into the new boot: now it is restarted
+    assert len([c for c in calls if c[:2] == ["harness", "new"]]) == 1
