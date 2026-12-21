@@ -192,6 +192,14 @@ class Sentinel:
             return
         now = self.w.now()
         info = state.setdefault("admin", {})
+        # An absence counted before a restart of WSL is not an absence now: 21.12 the mark
+        # from before `wsl --shutdown` survived, the 10 minutes were already "up" at the
+        # first sweep, and a second Administrator started while harnessd was still
+        # restoring the first one.
+        boot = self.boot()
+        if info.get("boot") != boot:
+            info.pop("absent_since", None)
+            info["boot"] = boot
         key = str(folder).rstrip("/")
         if not any(c.rstrip("/") == key for c in self.cwds()):
             info.setdefault("absent_since", now)
