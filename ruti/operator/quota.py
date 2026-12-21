@@ -8,9 +8,10 @@ session of the account spends the same limit, whichever model it runs.
 ``gate`` answers "may a new Codex worker start now?":
 
 * Claude: the waker's limits (5h >= 95%, week >= 97%; stricter for a stale reading);
-* Codex: 5h >= 70% or week >= 85% (a new worker would run into the limit mid-task);
+* Codex: 5h >= 70% or week >= 97% (a new worker would run into the limit mid-task; the
+  week was 85% until the founder raised it on 21.12 to spend the week to its end);
 * at most ``max_parallel`` Codex harnesses alive at once (default 4, the user's choice
-  on 2026-11-16; the 70% / 85% limits above are what stops a window running dry);
+  on 2026-11-16; the 70% / 97% limits above are what stops a window running dry);
 * a Codex reading older than ``CODEX_STALE_AGE`` (or none at all) is *unknown*: it blocks
   nothing by itself, and a probe of at most ``PROBE_PARALLEL`` workers is let through,
   whose own rollouts bring a fresh reading (founder, 20.12: an old 85% held Codex shut
@@ -29,7 +30,7 @@ from pathlib import Path
 from .. import codex_telemetry
 from . import waker
 
-CODEX_LIMITS = {"five_hour": 70, "seven_day": 85}
+CODEX_LIMITS = {"five_hour": 70, "seven_day": 97}
 MAX_PARALLEL = 4
 CODEX_STALE_AGE = 6 * 3600
 PROBE_PARALLEL = 2
