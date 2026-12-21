@@ -408,7 +408,7 @@ class Waker:
 
     def loop(self, interval: float = 60.0) -> None:
         self.log("started", pid_self=str(os.getpid()))
-        last_sweep, refused = 0.0, None
+        last_sweep, last_scratch, refused = 0.0, 0.0, None
         while True:
             try:  # side-agent cards shown in panes nobody reads (the master's)
                 from .admin import collect_ysk
@@ -426,6 +426,16 @@ class Waker:
                     Watch(self._dir() / "health.json", self.log).tick()
                 except Exception as exc:  # noqa: BLE001
                     self.log("error", error=f"login watch failed: {exc!r}")
+                try:  # Codex scratch folders hold a Flutter SDK each; 21.12 they filled the disk
+                    from . import scratch
+
+                    if self.now() - last_scratch >= scratch.EVERY:
+                        last_scratch = self.now()
+                        removed = scratch.sweep()
+                        if removed:
+                            self.log("scratch_swept", count=len(removed), names=removed[:10])
+                except Exception as exc:  # noqa: BLE001
+                    self.log("error", error=f"scratch sweep failed: {exc!r}")
                 try:  # a master or Admin lost with the machine (reboot) is brought back
                     from .sentinel import Sentinel
 
