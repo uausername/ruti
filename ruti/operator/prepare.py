@@ -3,7 +3,7 @@
 `ruti operator prepare codex-<short> --model ... --effort ...`:
 
 1. refuses when `ruti operator quota` says no new worker may start (Claude spent, Codex
-   at 70%/85%, or ``max_parallel`` Codex harnesses already running) and
+   at 70%/97%, or ``max_parallel`` Codex harnesses already running) and
    while the trusted guard copy is missing, tampered, stale against the base, or not
    wired into ``~/.codex/hooks.json`` (``ruti operator guard status``);
 2. creates the worktree with Windows git when it is reachable (the HACCP checkout lives on

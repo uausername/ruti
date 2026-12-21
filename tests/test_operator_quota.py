@@ -93,7 +93,7 @@ def test_no_reading_needs_a_known_worker_count():
 
 
 def test_fresh_reading_at_limit_still_blocks():
-    codex = {**STALE_85, "captured_at_epoch": NOW - 60}
+    codex = {"captured_at_epoch": NOW - 60, "seven_day": {"used_percentage": 97, "resets_at": NOW + 86400}}
     g = quota.gate(now=NOW, claude={}, codex=codex, live_codex=0)
     assert not g["ok"] and "Codex quota" in g["reasons"][0] and not g["probe"]
 
@@ -101,3 +101,8 @@ def test_fresh_reading_at_limit_still_blocks():
 def test_summary_marks_stale_reading_unknown_and_unblocked():
     c = quota.summary(NOW, claude={}, codex=STALE_85)["codex"]
     assert c["unknown"] and c["blocked_until"] is None
+
+
+def test_week_86_is_open_after_founder_raised_the_limit():
+    codex = {"captured_at_epoch": NOW - 60, "seven_day": {"used_percentage": 86, "resets_at": NOW + 86400}}
+    assert quota.gate(now=NOW, claude={}, codex=codex, live_codex=0)["ok"]
