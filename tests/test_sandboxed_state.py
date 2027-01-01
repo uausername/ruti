@@ -1,6 +1,8 @@
 import json
 import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -80,3 +82,25 @@ def test_ensure_dirs_sandboxed_never_creates_state_root(paths, monkeypatch):
     config.ensure_dirs()
     assert not state.exists()
     assert (sandbox / "logs").is_dir() and (sandbox / "locks").is_dir()
+
+
+def test_the_suite_run_in_a_sandbox_leaves_the_shared_inbox_alone(tmp_path):
+    """A test that records an event, in a pytest whose state root cannot be written."""
+    blocked = tmp_path / "blocked"
+    blocked.write_text("a file, so no state directory can be made under it", encoding="utf-8")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    repo = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "RUTI_HOME": str(blocked / "ruti"), "PYTHONPATH": str(repo),
+           "TMPDIR": str(temp), "TEMP": str(temp), "TMP": str(temp)}
+    probe = subprocess.run(
+        [sys.executable, "-c", "from ruti import config; print(config.SANDBOXED)"],
+        cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert probe.stdout.strip() == "True", probe.stderr
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         f"--basetemp={tmp_path / 'inner'}",
+         "tests/test_ledger.py::test_sums_council_gate_and_judge_spend"],
+        cwd=repo, env=env, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert not list(temp.rglob("ledger-inbox.jsonl"))
