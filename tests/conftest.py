@@ -19,6 +19,19 @@ def isolated_state(tmp_path, monkeypatch):
     for name in ("RUTI_HOST", "RUTI_SESSION_ID", "CODEX_THREAD_ID"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(ledger, "LEDGER", tmp_path / "ledger.jsonl")
+    # Run from inside the Codex sandbox, `config` decides at import that the state root is
+    # read-only, and `record` then writes to an inbox in shared /tmp that the host moves
+    # into the real ledger: on 08.12.2026 two suite runs put 108 test events there. Tests
+    # behave as on the host wherever they run; those about the sandbox turn it on.
+    sandbox = tmp_path / "sandbox"
+    for module in (config, delegate, ledger):
+        monkeypatch.setattr(module, "SANDBOXED", False)
+    for module in (config, delegate):
+        monkeypatch.setattr(module, "SANDBOX_ROOT", sandbox)
+        monkeypatch.setattr(module, "WRITE_ROOT", tmp_path)
+    monkeypatch.setattr(ledger, "INBOX", sandbox / "ledger-inbox.jsonl")
+    # `current_session` falls back to the quota.json under this one.
+    monkeypatch.setattr(ledger, "STATE_ROOT", tmp_path)
     monkeypatch.setattr(usage, "USAGE_LOG", tmp_path / "usage.jsonl")
     # Never ask the real WSL whether it runs the proxy: on a Windows machine where it
     # does, a test reaching doctor._fix_proxy_restart() would restart the live one.
